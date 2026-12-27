@@ -744,6 +744,7 @@ namespace UERLSocketBridgeCodec
 			if (Kind == TEXT("ground_friction")) { OutKind = EUERLEventKind::GroundFriction; OutWidth = 2; return true; }
 			if (Kind == TEXT("terrain_tier_params")) { OutKind = EUERLEventKind::TerrainTierParams; OutWidth = 1; return true; }
 			if (Kind == TEXT("root_push")) { OutKind = EUERLEventKind::RootPush; OutWidth = 3; return true; }
+			if (Kind == TEXT("body_impulse")) { OutKind = EUERLEventKind::BodyImpulse; OutWidth = 6; return true; }
 			OutError = FString::Printf(TEXT("unsupported event kind '%s'"), *Kind);
 			return false;
 		}
@@ -756,6 +757,7 @@ namespace UERLSocketBridgeCodec
 			TSet<int32>& Seen,
 			int32& OutSlotId,
 			FVector& OutVector,
+			FVector& OutAngularVector,
 			FString& OutError)
 		{
 			if (!ReadIntegralValue(SlotValue, 0, NumSlots - 1, OutSlotId))
@@ -781,6 +783,7 @@ namespace UERLSocketBridgeCodec
 				return false;
 			}
 			OutVector = FVector::ZeroVector;
+			OutAngularVector = FVector::ZeroVector;
 			for (int32 Component = 0; Component < Components.Num(); ++Component)
 			{
 				const TSharedPtr<FJsonValue>& Value = Components[Component];
@@ -789,7 +792,14 @@ namespace UERLSocketBridgeCodec
 					OutError = TEXT("event values must be finite numbers");
 					return false;
 				}
-				OutVector[Component] = Value->AsNumber();
+				if (Component < 3)
+				{
+					OutVector[Component] = Value->AsNumber();
+				}
+				else
+				{
+					OutAngularVector[Component - 3] = Value->AsNumber();
+				}
 			}
 			return true;
 		}
@@ -801,7 +811,8 @@ namespace UERLSocketBridgeCodec
 		FUERLEventBatch& Out,
 		FString& OutError)
 	{
-		if (!CheckKeys(Object, { TEXT("kind"), TEXT("slot_ids"), TEXT("values") }, {}, OutError)) { return false; }
+		if (!CheckKeys(Object, { TEXT("kind"), TEXT("slot_ids"), TEXT("values") },
+			{ TEXT("body_name"), TEXT("frame") }, OutError)) { return false; }
 		FString Kind;
 		const TArray<TSharedPtr<FJsonValue>>* SlotIds = nullptr;
 		const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
@@ -815,21 +826,60 @@ namespace UERLSocketBridgeCodec
 		}
 		int32 ValueWidth = 0;
 		if (!ParseEventKind(Kind, Out.Kind, ValueWidth, OutError)) { return false; }
+		Out.BodyName = NAME_None;
+		Out.bLocalBodyFrame = true;
+		if (Out.Kind == EUERLEventKind::BodyImpulse)
+		{
+			FString BodyName;
+			if (!Object->TryGetStringField(TEXT("body_name"), BodyName) || BodyName.IsEmpty())
+			{
+				OutError = TEXT("body_impulse event requires a non-empty body_name");
+				return false;
+			}
+			Out.BodyName = FName(*BodyName);
+			if (Object->HasField(TEXT("frame")))
+			{
+				FString Frame;
+				if (!Object->TryGetStringField(TEXT("frame"), Frame)
+					|| (Frame != TEXT("body") && Frame != TEXT("world")))
+				{
+					OutError = TEXT("body_impulse event frame must be 'body' or 'world'");
+					return false;
+				}
+				Out.bLocalBodyFrame = (Frame == TEXT("body"));
+			}
+		}
+		else if (Object->HasField(TEXT("body_name")) || Object->HasField(TEXT("frame")))
+		{
+			OutError = TEXT("body_name and frame are only valid for body_impulse events");
+			return false;
+		}
 		Out.SlotIds.Reset();
 		Out.Values.Reset();
+		Out.AngularValues.Reset();
 		Out.SlotIds.Reserve(SlotIds->Num());
 		Out.Values.Reserve(Values->Num());
+		if (Out.Kind == EUERLEventKind::BodyImpulse)
+		{
+			Out.AngularValues.Reserve(Values->Num());
+		}
 		TSet<int32> Seen;
 		for (int32 Row = 0; Row < SlotIds->Num(); ++Row)
 		{
 			int32 SlotId = 0;
 			FVector Parsed = FVector::ZeroVector;
-			if (!ParseEventRow((*SlotIds)[Row], (*Values)[Row], NumSlots, ValueWidth, Seen, SlotId, Parsed, OutError))
+			FVector ParsedAngular = FVector::ZeroVector;
+			if (!ParseEventRow(
+				(*SlotIds)[Row], (*Values)[Row], NumSlots, ValueWidth, Seen, SlotId, Parsed, ParsedAngular, OutError))
 			{
 				return false;
 			}
 			Out.SlotIds.Add(SlotId);
 			Out.Values.Add(Parsed);
+			if (Out.Kind == EUERLEventKind::BodyImpulse)
+			{
+				Out.AngularValues.Add(ParsedAngular);
+			}
 		}
 		return true;
 	}

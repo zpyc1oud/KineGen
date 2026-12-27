@@ -313,6 +313,7 @@ bool FUERLEnvironmentPool::ApplyEvent(FUERLEventBatch& Event, FString& OutError)
 		return true;
 	}
 	case EUERLEventKind::RootPush:
+	case EUERLEventKind::BodyImpulse:
 		return Robot->ApplyEvent(Event, OutError);
 	default:
 		OutError = TEXT("unknown event kind");

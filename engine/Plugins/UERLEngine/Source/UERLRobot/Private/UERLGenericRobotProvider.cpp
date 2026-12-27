@@ -420,9 +420,37 @@ namespace
 			{
 				return ApplyGroundFriction(Event, OutError);
 			}
+			if (Event.Kind == EUERLEventKind::BodyImpulse)
+			{
+				if (!PhysicsBatch.IsBound())
+				{
+					OutError = TEXT("generic SkeletalMesh Robot has no active physics batch for body_impulse");
+					return false;
+				}
+				if (Event.AngularValues.Num() != Event.SlotIds.Num())
+				{
+					OutError = TEXT("body_impulse event angular values must align with slot_ids");
+					return false;
+				}
+				for (const int32 SlotId : Event.SlotIds)
+				{
+					if (!Slots.IsValidIndex(SlotId))
+					{
+						OutError = FString::Printf(TEXT("body_impulse references invalid Robot Slot %d"), SlotId);
+						return false;
+					}
+				}
+				return PhysicsBatch.ApplyBodyImpulse(
+					Event.BodyName,
+					Event.SlotIds,
+					Event.Values,
+					Event.AngularValues,
+					Event.bLocalBodyFrame,
+					OutError);
+			}
 			if (Event.Kind != EUERLEventKind::RootPush)
 			{
-				OutError = TEXT("generic SkeletalMesh Robot only accepts ground_friction and root_push events");
+				OutError = TEXT("generic SkeletalMesh Robot only accepts ground_friction, root_push, and body_impulse events");
 				return false;
 			}
 			if (!PhysicsBatch.IsBound())

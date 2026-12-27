@@ -577,6 +577,76 @@ bool FUERLBoundRobotBatch::ApplyRootDeltaVelocity(
 	return true;
 }
 
+bool FUERLBoundRobotBatch::ApplyBodyImpulse(
+	FName BodyName,
+	TConstArrayView<int32> SlotIndices,
+	TConstArrayView<FVector> LinearImpulsesNs,
+	TConstArrayView<FVector> AngularImpulsesNms,
+	bool bLocalBodyFrame,
+	FString& OutError)
+{
+	if (!Impl || !Impl->Registry.IsBound())
+	{
+		OutError = TEXT("Chaos batch ApplyBodyImpulse called before Bind");
+		return false;
+	}
+	if (SlotIndices.Num() != LinearImpulsesNs.Num() || SlotIndices.Num() != AngularImpulsesNms.Num())
+	{
+		OutError = TEXT("Chaos batch ApplyBodyImpulse array lengths do not match");
+		return false;
+	}
+	const FUERLCompiledRobotModel& Model = Impl->Registry.Model();
+	const int32 BodyIndex = Model.BodyNames.Find(BodyName);
+	if (BodyIndex == INDEX_NONE)
+	{
+		OutError = FString::Printf(TEXT("Chaos batch ApplyBodyImpulse unknown body '%s'"), *BodyName.ToString());
+		return false;
+	}
+	if (!Model.Topology.BodyMotionTypes.IsValidIndex(BodyIndex)
+		|| Model.Topology.BodyMotionTypes[BodyIndex] != EUERLBodyMotionType::Simulated)
+	{
+		OutError = FString::Printf(
+			TEXT("Chaos batch ApplyBodyImpulse requires a simulated body ('%s')"), *BodyName.ToString());
+		return false;
+	}
+	for (const int32 SlotIdx : SlotIndices)
+	{
+		if (!Impl->Registry.ValidateSlotBinding(SlotIdx, TEXT("ApplyBodyImpulse"), OutError))
+		{
+			return false;
+		}
+	}
+	TArray<FUERLChaosSlotCache>& Slots = Impl->Registry.Slots();
+	constexpr double AngularImpulseSiToChaos = 10000.0;
+	for (int32 Row = 0; Row < SlotIndices.Num(); ++Row)
+	{
+		FUERLChaosSlotCache& Slot = Slots[SlotIndices[Row]];
+		FBodyInstance* Body = Slot.BodyInstances.IsValidIndex(BodyIndex) ? Slot.BodyInstances[BodyIndex] : nullptr;
+		if (!Body)
+		{
+			OutError = FString::Printf(
+				TEXT("Chaos batch ApplyBodyImpulse missing body instance '%s' on Slot %d"),
+				*BodyName.ToString(), SlotIndices[Row]);
+			return false;
+		}
+		const FQuat FrameRot = bLocalBodyFrame
+			? Body->GetUnrealWorldTransform().GetRotation()
+			: Slot.Frame.GroundRotation;
+		const FVector LinearCm = FrameRot.RotateVector(LinearImpulsesNs[Row]) * UERLPhysicsUnits::MetersToCm;
+		const FVector AngularChaos = FrameRot.RotateVector(AngularImpulsesNms[Row]) * AngularImpulseSiToChaos;
+		if (!LinearCm.IsNearlyZero())
+		{
+			Slot.Component->AddImpulse(LinearCm, BodyName, false);
+		}
+		if (!AngularChaos.IsNearlyZero())
+		{
+			Slot.Component->AddAngularImpulseInRadians(AngularChaos, BodyName, false);
+		}
+	}
+	OutError.Reset();
+	return true;
+}
+
 bool FUERLBoundRobotBatch::SetSlotFriction(
 	TConstArrayView<int32> SlotIndices,
 	TConstArrayView<float> StaticFrictions,

@@ -10,6 +10,7 @@ from kinegen.core.config.robot import RobotSpec, RobotTopology
 from kinegen.core.mdp.lib.events import (
     EventEffect,
     RecordingEventBridge,
+    apply_body_impulse,
     push_root,
     randomize_ground_friction,
     randomize_terrain_tier_params,
@@ -138,3 +139,38 @@ def test_event_effect_is_forwarded_as_selected_slot_session_request() -> None:
             "values": [[0.25, 0.5, 0.75], [1.0, 1.25, 1.5]],
         }
     ]
+
+
+def test_body_impulse_event_samples_and_forwards_body_name_and_frame() -> None:
+    bridge = RecordingEventBridge()
+    mask = torch.tensor([True, False, True, False])
+    apply_body_impulse(
+        bridge,
+        mask,
+        body_name="hand_r",
+        linear_impulse_x_range=(-6.0, -4.0),
+        angular_impulse_y_range=(0.5, 1.5),
+        frame="body",
+        generator=_generator(23),
+    )
+    effects = bridge.drain_effects()
+    assert len(effects) == 1
+    effect = effects[0]
+    assert effect.kind == "body_impulse"
+    assert effect.body_name == "hand_r"
+    assert effect.frame == "body"
+    assert effect.values.shape == (4, 6)
+    assert bool(((effect.values[mask, 0] >= -6.0) & (effect.values[mask, 0] <= -4.0)).all())
+    assert bool(((effect.values[mask, 4] >= 0.5) & (effect.values[mask, 4] <= 1.5)).all())
+    assert torch.equal(effect.values[~mask], torch.zeros_like(effect.values[~mask]))
+
+    raw = _RawEventSession()
+    adapter = UEWorkerSession(cast(Any, raw))
+    adapter.apply_event(effect)
+    assert len(raw.requests) == 1
+    req = raw.requests[0]
+    assert req["kind"] == "body_impulse"
+    assert req["body_name"] == "hand_r"
+    assert req["frame"] == "body"
+    assert req["slot_ids"] == [0, 2]
+    assert len(req["values"]) == 2 and len(req["values"][0]) == 6

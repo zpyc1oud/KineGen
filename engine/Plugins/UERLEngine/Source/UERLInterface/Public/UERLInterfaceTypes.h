@@ -138,6 +138,7 @@ enum class EUERLEventKind : uint8
 	GroundFriction,
 	TerrainTierParams,
 	RootPush,
+	BodyImpulse,
 };
 
 inline const TCHAR* UERLEventKindName(EUERLEventKind Kind)
@@ -147,6 +148,7 @@ inline const TCHAR* UERLEventKindName(EUERLEventKind Kind)
 	case EUERLEventKind::GroundFriction: return TEXT("ground_friction");
 	case EUERLEventKind::TerrainTierParams: return TEXT("terrain_tier_params");
 	case EUERLEventKind::RootPush: return TEXT("root_push");
+	case EUERLEventKind::BodyImpulse: return TEXT("body_impulse");
 	default: return TEXT("unknown");
 	}
 }
@@ -154,8 +156,11 @@ inline const TCHAR* UERLEventKindName(EUERLEventKind Kind)
 struct FUERLEventBatch
 {
 	EUERLEventKind Kind = EUERLEventKind::GroundFriction;
+	FName BodyName;
+	bool bLocalBodyFrame = true;
 	TArray<int32> SlotIds;
 	TArray<FVector> Values;
+	TArray<FVector> AngularValues;
 	TArray<uint16> AppliedTerrainLevels;
 };
 

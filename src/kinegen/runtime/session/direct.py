@@ -75,6 +75,7 @@ _EVENT_EFFECT_WIDTHS: dict[str, int] = {
     "ground_friction": 2,
     "terrain_tier_params": 1,
     "root_push": 3,
+    "body_impulse": 6,
 }
 
 
@@ -260,13 +261,17 @@ class UEWorkerSession:
         if expected_width is None or values.shape[1] != expected_width:
             raise SessionError(f"event {effect.kind!r} has an unsupported value shape")
         selected = torch.nonzero(mask, as_tuple=False).flatten()
-        response = self._session.event(
-            {
-                "kind": effect.kind,
-                "slot_ids": selected.tolist(),
-                "values": values[selected].tolist(),
-            }
-        )
+        request: dict[str, Any] = {
+            "kind": effect.kind,
+            "slot_ids": selected.tolist(),
+            "values": values[selected].tolist(),
+        }
+        if effect.kind == "body_impulse":
+            if not effect.body_name:
+                raise SessionError("body_impulse event requires body_name")
+            request["body_name"] = effect.body_name
+            request["frame"] = effect.frame or "body"
+        response = self._session.event(request)
         if response.get("applied") is not True or response.get("kind") != effect.kind:
             raise SessionError(f"Worker rejected event {effect.kind!r}")
         return response
