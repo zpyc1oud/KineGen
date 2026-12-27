@@ -56,6 +56,7 @@ from kinegen.tasks.phantomx.config import (
     load_phantomx_training_config,
 )
 from kinegen.tasks.phantomx.curriculum import PhantomXCommandCurriculum
+from kinegen.tasks.phantomx.mdp_terms import FootParticipation, foot_slip
 from kinegen.tasks.registry import TaskRegistration
 
 PHANTOMX_ROUGH_TASK_ID = "KineGen-PhantomX-Rough"
@@ -214,72 +215,78 @@ def build_phantomx_walk_cfg(
         }
     )
 
-    rewards = RewardCfg(
-        reference_dt_s=params.reference_dt_s,
-        terms={
-            "track_lin_vel_xy": RewTermCfg(
-                func=mdp.rewards.track_lin_vel_xy,
-                weight=params.track_lin_vel_xy_weight,
-                time_mode="rate",
-                params={"entity": base, "command_channel": "velocity", "std": params.velocity_tracking_std},
-            ),
-            "track_ang_vel_z": RewTermCfg(
-                func=mdp.rewards.track_ang_vel_z,
-                weight=params.track_ang_vel_z_weight,
-                time_mode="rate",
-                params={"entity": base, "command_channel": "velocity", "std": params.yaw_rate_tracking_std},
-            ),
-            "lin_vel_z_l2": RewTermCfg(
-                func=mdp.rewards.lin_vel_z_l2,
-                weight=params.lin_vel_z_l2_weight,
-                time_mode="rate",
-                params={"entity": base},
-            ),
-            "ang_vel_xy_l2": RewTermCfg(
-                func=mdp.rewards.ang_vel_xy_l2,
-                weight=params.ang_vel_xy_l2_weight,
-                time_mode="rate",
-                params={"entity": base},
-            ),
-            "flat_orientation_l2": RewTermCfg(
-                func=mdp.rewards.flat_orientation_l2,
-                weight=params.flat_orientation_l2_weight,
-                time_mode="rate",
-                params={"entity": base},
-            ),
-            "action_rate_l2": RewTermCfg(
-                func=mdp.rewards.action_rate_l2,
-                weight=params.action_rate_l2_weight,
-                time_mode="rate",
-                params={},
-            ),
-            "dof_vel_l2": RewTermCfg(
-                func=mdp.rewards.joint_vel_l2,
-                weight=params.dof_vel_l2_weight,
-                time_mode="rate",
-                params={"entity": joints},
-            ),
-            "dof_acc_l2": RewTermCfg(
-                func=mdp.rewards.joint_acc_l2,
-                weight=params.dof_acc_l2_weight,
-                time_mode="rate",
-                params={"entity": joints},
-            ),
-            "gait_phase_contact": RewTermCfg(
-                func=mdp.rewards.gait_phase_contact,
-                weight=params.gait_phase_contact_weight,
-                time_mode="rate",
-                params={
-                    "group_a": tripod_a,
-                    "group_b": tripod_b,
-                    "command_channel": "velocity",
-                    "frequency_hz": params.gait_frequency_hz,
-                    "contact_semantic": "contact_force",
-                    "contact_threshold": 0.25,
-                },
-            ),
-        },
-    )
+    terms = {
+        "track_lin_vel_xy": RewTermCfg(
+            func=mdp.rewards.track_lin_vel_xy,
+            weight=params.track_lin_vel_xy_weight,
+            time_mode="rate",
+            params={"entity": base, "command_channel": "velocity", "std": params.velocity_tracking_std},
+        ),
+        "track_ang_vel_z": RewTermCfg(
+            func=mdp.rewards.track_ang_vel_z,
+            weight=params.track_ang_vel_z_weight,
+            time_mode="rate",
+            params={"entity": base, "command_channel": "velocity", "std": params.yaw_rate_tracking_std},
+        ),
+        "lin_vel_z_l2": RewTermCfg(
+            func=mdp.rewards.lin_vel_z_l2,
+            weight=params.lin_vel_z_l2_weight,
+            time_mode="rate",
+            params={"entity": base},
+        ),
+        "ang_vel_xy_l2": RewTermCfg(
+            func=mdp.rewards.ang_vel_xy_l2,
+            weight=params.ang_vel_xy_l2_weight,
+            time_mode="rate",
+            params={"entity": base},
+        ),
+        "flat_orientation_l2": RewTermCfg(
+            func=mdp.rewards.flat_orientation_l2,
+            weight=params.flat_orientation_l2_weight,
+            time_mode="rate",
+            params={"entity": base},
+        ),
+        "action_rate_l2": RewTermCfg(
+            func=mdp.rewards.action_rate_l2,
+            weight=params.action_rate_l2_weight,
+            time_mode="rate",
+            params={},
+        ),
+    }
+    if height_field is not None:
+        terms["foot_slip"] = RewTermCfg(func=foot_slip, weight=-0.5, time_mode="rate")
+        terms["foot_participation"] = RewTermCfg(func=FootParticipation(), weight=-0.5, time_mode="rate")
+    else:
+        terms.update(
+            {
+                "dof_vel_l2": RewTermCfg(
+                    func=mdp.rewards.joint_vel_l2,
+                    weight=params.dof_vel_l2_weight,
+                    time_mode="rate",
+                    params={"entity": joints},
+                ),
+                "dof_acc_l2": RewTermCfg(
+                    func=mdp.rewards.joint_acc_l2,
+                    weight=params.dof_acc_l2_weight,
+                    time_mode="rate",
+                    params={"entity": joints},
+                ),
+                "gait_phase_contact": RewTermCfg(
+                    func=mdp.rewards.gait_phase_contact,
+                    weight=params.gait_phase_contact_weight,
+                    time_mode="rate",
+                    params={
+                        "group_a": tripod_a,
+                        "group_b": tripod_b,
+                        "command_channel": "velocity",
+                        "frequency_hz": params.gait_frequency_hz,
+                        "contact_semantic": "contact_force",
+                        "contact_threshold": 0.25,
+                    },
+                ),
+            }
+        )
+    rewards = RewardCfg(reference_dt_s=params.reference_dt_s, terms=terms)
 
     max_lin = max(params.command.initial_speed_max, params.command.post_turn_speed_max)
     max_lat = max(abs(params.command.lateral_speed_min), abs(params.command.lateral_speed_max))
@@ -314,22 +321,23 @@ def create_phantomx_rough_task_config() -> PhantomXTaskConfig:
     return replace(
         base,
         slot_fault_reward=-0.5,
-        track_lin_vel_xy_weight=1.65,
-        track_ang_vel_z_weight=0.135,
+        track_lin_vel_xy_weight=3.0,
+        track_ang_vel_z_weight=0.65,
         lin_vel_z_l2_weight=-0.6,
         ang_vel_xy_l2_weight=-0.021,
-        action_rate_l2_weight=-0.017,
-        dof_acc_l2_weight=-3.2e-7,
-        velocity_tracking_std=0.5,
+        action_rate_l2_weight=-0.02,
+        dof_acc_l2_weight=0.0,
+        velocity_tracking_std=0.4,
+        yaw_rate_tracking_std=0.32,
         flat_orientation_l2_weight=-0.18,
         dof_vel_l2_weight=0.0,
         gait_phase_contact_weight=0.0,
         command=replace(
             base.command,
             sampling=PhantomXCommandSampling.UNIFORM_VELOCITY,
-            initial_speed_min=0.25,
+            initial_speed_min=0.15,
             initial_speed_max=0.55,
-            post_turn_speed_min=0.25,
+            post_turn_speed_min=0.15,
             post_turn_speed_max=0.55,
             lateral_speed_min=-0.08,
             lateral_speed_max=0.08,
@@ -382,7 +390,7 @@ def create_phantomx_rough_runner_config() -> RslRlRunnerConfig:
             "num_mini_batches": 4,
             "num_learning_epochs": 5,
             "learning_rate": 0.001,
-            "entropy_coef": 0.01,
+            "entropy_coef": 0.003,
             "gamma": 0.99,
             "lam": 0.95,
             "init_std": 0.35,

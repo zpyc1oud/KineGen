@@ -131,6 +131,18 @@ uv run python scripts/build_tools/bake_height_fields.py --map /Game/Go2Rough/L_G
 
 运行 `uv run kinegen tasks` 列出全部任务，或 `uv run kinegen config --task KineGen-PhantomX-Walk` 查看解析后的默认配置。
 
+### 从零训练 PhantomX Rough
+
+使用新的输出目录，保持代码、地图和锁定的 CUDA 依赖版本一致。下例用 512 个并行环境训练 1000 轮。八项奖励分别衡量平面速度、偏航角速度、垂向速度、横滚和俯仰角速度、姿态、动作变化、支撑足滑动和六足参与度。单足平滑支撑占比低于 25% 时扣分。
+
+```powershell
+$env:PYTHONHASHSEED = "114107"
+$env:OMP_NUM_THREADS = $env:MKL_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = "4"
+uv run --locked --extra cu128 kinegen train --task KineGen-PhantomX-Rough --seed 114107 --num-envs 512 --max-iterations 1000 --device cuda --presentation none --run-dir .scratch/px8/from-zero
+```
+
+请同时保存运行目录中的 `resolved_config.yaml`、`manifest.yaml` 和 `model_final.pt`。固定种子可以复现训练配置。Chaos 并行求解与 GPU 执行仍可能产生不同的轨迹和权重。
+
 <a id="export-a-policy"></a>
 
 ## 导出策略

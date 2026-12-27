@@ -130,6 +130,18 @@ uv run python scripts/build_tools/bake_height_fields.py --map /Game/Go2Rough/L_G
 
 Run `uv run kinegen tasks` to list all registered tasks, or `uv run kinegen config --task KineGen-PhantomX-Walk` to inspect resolved defaults.
 
+### PhantomX Rough from scratch
+
+Use a fresh output directory and the same code, map and locked CUDA environment. This run uses 512 environments and 1,000 PPO updates. The eight rewards cover planar velocity, yaw rate, vertical speed, roll and pitch rates, upright posture, action changes, stance foot slip and six-foot participation. Each foot incurs a penalty below 25% smoothed support duty.
+
+```powershell
+$env:PYTHONHASHSEED = "114107"
+$env:OMP_NUM_THREADS = $env:MKL_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = "4"
+uv run --locked --extra cu128 kinegen train --task KineGen-PhantomX-Rough --seed 114107 --num-envs 512 --max-iterations 1000 --device cuda --presentation none --run-dir .scratch/px8/from-zero
+```
+
+Keep the run's `resolved_config.yaml`, `manifest.yaml` and `model_final.pt` together. A fixed seed makes the setup repeatable. Parallel Chaos and GPU execution can still produce different trajectories and weights.
+
 <a id="export-a-policy"></a>
 
 ## Export a policy

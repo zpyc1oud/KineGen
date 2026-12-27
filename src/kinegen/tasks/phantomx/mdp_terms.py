@@ -15,6 +15,56 @@ from kinegen.errors import ConfigError
 from kinegen.tasks.phantomx.commands import velocity_command_from_latches
 from kinegen.tasks.phantomx.config import PHANTOMX_COMMAND_FIELDS, PHANTOMX_FEET, PhantomXTaskConfig
 
+
+def _foot_xy(state: Mapping[str, torch.Tensor]) -> torch.Tensor:
+    poses = torch.stack([state[f"robot.body.{foot}.body_pose"] for foot in PHANTOMX_FEET], dim=1)
+    # The contact point lies 2.3 cm along local Y and 15.67 cm along local Z from the tibia origin.
+    x, y, z, w = poses[..., 3:].unbind(-1)
+    dx = 0.046 * (x * y - w * z) + 0.3134 * (x * z + w * y)
+    dy = 0.023 - 0.046 * (x.square() + z.square()) + 0.3134 * (y * z - w * x)
+    return poses[..., :2] + torch.stack((dx, dy), dim=-1)
+
+
+class FootParticipation:
+    """Sum per-foot support deficits below 25% duty, allowing short swing phases."""
+
+    def __init__(self) -> None:
+        self.duty: torch.Tensor | None = None
+
+    def reset(self, mask: torch.Tensor) -> None:
+        if self.duty is None or self.duty.size(0) != mask.numel():
+            self.duty = torch.full((mask.numel(), len(PHANTOMX_FEET)), 0.5, device=mask.device)
+        else:
+            self.duty[mask] = 0.5
+
+    def __call__(self, ctx: StepContext) -> torch.Tensor:
+        assert ctx.transition_dt is not None
+        support = torch.column_stack(
+            [ctx.transition_state[f"robot.body.{foot}.contact"] for foot in PHANTOMX_FEET]
+        ).float()
+        if self.duty is None:
+            self.duty = torch.full_like(support, 0.5)
+        alpha = ctx.transition_dt / (0.35 + ctx.transition_dt)
+        if ctx.slot_ids is None or ctx._all_slots_contiguous:
+            duty = self.duty.lerp_(support, alpha)
+        else:
+            duty = self.duty[ctx.slot_ids].lerp(support, alpha)
+            self.duty[ctx.slot_ids] = duty
+        return (1.0 - 4.0 * duty).clamp_min(0).sum(dim=1)
+
+
+def foot_slip(ctx: StepContext) -> torch.Tensor:
+    """Mean horizontal tip speed in m/s over feet in contact at both ends of the step."""
+    assert ctx.transition_dt is not None
+    contacts = [f"robot.body.{foot}.contact" for foot in PHANTOMX_FEET]
+    before = torch.column_stack([ctx.raw_state[key] for key in contacts])
+    after = torch.column_stack([ctx.transition_state[key] for key in contacts])
+    planted = (before > 0.5) & (after > 0.5)
+    delta = _foot_xy(ctx.transition_state) - _foot_xy(ctx.raw_state)
+    speed = torch.linalg.vector_norm(delta, dim=-1) / ctx.transition_dt
+    return torch.div((speed.clamp_max(0.8) * planted).sum(1), planted.sum(1).clamp_min(1))
+
+
 PHANTOMX_METRIC_OWNERSHIP: Mapping[str, str] = {
     "phantomx/forward_velocity": "lib",
     "phantomx/lateral_velocity": "lib",
@@ -221,4 +271,5 @@ def _resolve_phantomx_spec_assets(robot_spec: RobotSpec) -> _PhantomXSpecAssets:
 __all__ = [
     "PHANTOMX_METRIC_OWNERSHIP",
     "collect_phantomx_metrics",
+    "foot_slip",
 ]
