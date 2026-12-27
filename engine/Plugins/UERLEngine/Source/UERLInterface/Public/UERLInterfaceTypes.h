@@ -407,6 +407,7 @@ struct FUERLConstraintFrame
 struct FUERLJointTopology
 {
 	FName Name;
+	FName ConstraintName;
 	int32 ParentBodyIndex = INDEX_NONE;
 	int32 ChildBodyIndex = INDEX_NONE;
 	int32 DegreesOfFreedom = 0;
@@ -418,6 +419,11 @@ struct FUERLJointTopology
 	EUERLJointCoordinateType CoordinateType = EUERLJointCoordinateType::None;
 	FUERLConstraintFrame ChildFrame;
 	FUERLConstraintFrame ParentFrame;
+
+	FName GetConstraintName() const
+	{
+		return ConstraintName.IsNone() ? Name : ConstraintName;
+	}
 };
 
 struct FUERLRobotTopology

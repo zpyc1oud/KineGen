@@ -1,6 +1,7 @@
 #include "UERLGenericRobotAssetLoader.h"
 
 #include "Chaos/UERLChaosSlotRegistry.h"
+#include "UERLGenericRobotKinematics.h"
 #include "UERLInterfaceTypes.h"
 #include "UERLProvider.h"
 
@@ -283,8 +284,14 @@ namespace UERLGenericRobotAssetLoaderDetail
 		{
 			return false;
 		}
+		TSet<int32> InitializedConstraints;
 		for (const int32 ConstraintIndex : InOutSlot.ConstraintIndices)
 		{
+			if (InitializedConstraints.Contains(ConstraintIndex))
+			{
+				continue;
+			}
+			InitializedConstraints.Add(ConstraintIndex);
 			FConstraintInstance* Constraint = Component.GetConstraintInstanceByIndex(ConstraintIndex);
 			checkf(Constraint, TEXT("generic Robot runtime constraint %d is missing"), ConstraintIndex);
 			if (!bOwnsActor)
@@ -426,7 +433,8 @@ bool ResolveGenericRobotRuntimeConstraintIndices(
 	FString& OutError)
 {
 	OutIndices.Init(INDEX_NONE, Topology.Joints.Num());
-	TSet<int32> UsedConstraintIndices;
+	TMap<int32, int32> ConstraintOwnerChildBody;
+	TMap<int32, uint8> ConstraintUsedCoordsMask;
 	for (int32 JointIndex = 0; JointIndex < Topology.Joints.Num(); ++JointIndex)
 	{
 		const FUERLJointTopology& Joint = Topology.Joints[JointIndex];
@@ -436,6 +444,7 @@ bool ResolveGenericRobotRuntimeConstraintIndices(
 			OutError = FString::Printf(TEXT("generic Robot joint %d references an invalid body"), JointIndex);
 			return false;
 		}
+		const FName ExpectedConstraintName = Joint.GetConstraintName();
 		int32 MatchIndex = INDEX_NONE;
 		for (int32 ConstraintIndex = 0;; ++ConstraintIndex)
 		{
@@ -444,7 +453,7 @@ bool ResolveGenericRobotRuntimeConstraintIndices(
 			{
 				break;
 			}
-			if (Instance->JointName == Joint.Name
+			if (Instance->JointName == ExpectedConstraintName
 				&& Instance->ConstraintBone1 == Topology.BodyNames[Joint.ChildBodyIndex]
 				&& Instance->ConstraintBone2 == Topology.BodyNames[Joint.ParentBodyIndex])
 			{
@@ -465,13 +474,25 @@ bool ResolveGenericRobotRuntimeConstraintIndices(
 				*Joint.Name.ToString());
 			return false;
 		}
-		if (UsedConstraintIndices.Contains(MatchIndex))
+		const uint8 CoordBit = static_cast<uint8>(1u << static_cast<uint8>(Joint.Coordinate));
+		if (const int32* ExistingChild = ConstraintOwnerChildBody.Find(MatchIndex))
 		{
-			OutError = FString::Printf(
-				TEXT("generic Robot runtime maps multiple topology joints to constraint index %d"), MatchIndex);
-			return false;
+			const bool bSameChild = (*ExistingChild == Joint.ChildBodyIndex);
+			const bool bAngular = IsGenericAngularCoordinate(Joint.Coordinate);
+			const bool bCoordFresh = (ConstraintUsedCoordsMask.FindRef(MatchIndex) & CoordBit) == 0;
+			if (!bSameChild || !bAngular || !bCoordFresh)
+			{
+				OutError = FString::Printf(
+					TEXT("generic Robot runtime maps multiple topology joints to constraint index %d"), MatchIndex);
+				return false;
+			}
+			ConstraintUsedCoordsMask[MatchIndex] |= CoordBit;
 		}
-		UsedConstraintIndices.Add(MatchIndex);
+		else
+		{
+			ConstraintOwnerChildBody.Add(MatchIndex, Joint.ChildBodyIndex);
+			ConstraintUsedCoordsMask.Add(MatchIndex, CoordBit);
+		}
 		OutIndices[JointIndex] = MatchIndex;
 	}
 	return true;

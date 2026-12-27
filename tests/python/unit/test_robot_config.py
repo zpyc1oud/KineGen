@@ -371,3 +371,39 @@ def test_merge_rejects_duplicate_observation_primitive() -> None:
 
     assert raised.value.code == "DUPLICATE_OBSERVATION"
     assert raised.value.path == "observations[1]"
+
+
+def test_topology_accepts_multi_dof_angular_joint_expansion() -> None:
+    frame = {"position_metres": [0.0, 0.0, 0.0], "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    joints_list: list[dict[str, object]] = [
+        {
+            "name": f"upperarm_r_{coord}",
+            "parent_body_index": 0,
+            "child_body_index": 1,
+            "degrees_of_freedom": 1,
+            "coordinate": coord,
+            "coordinate_type": "revolute",
+            "unit": "rad",
+            "default_position": 0.0,
+            "lower_limit": -1.0,
+            "upper_limit": 1.0,
+            "child_frame": frame,
+            "parent_frame": frame,
+        }
+        for coord in ("swing1", "swing2", "twist")
+    ]
+    payload: dict[str, object] = {
+        "body_names": ["pelvis", "upperarm_r"],
+        "body_motion_types": ["simulated", "simulated"],
+        "root_body_index": 0,
+        "fixed_base": False,
+        "joints": joints_list,
+    }
+    topology = RobotTopology.from_response(payload)
+    assert len(topology.joints) == 3
+    assert [joint.coordinate for joint in topology.joints] == ["swing1", "swing2", "twist"]
+
+    bad_payload = dict(payload)
+    bad_payload["joints"] = [joints_list[0], {**joints_list[0], "name": "upperarm_r_dup"}]
+    with pytest.raises(ValueError, match="parent/child wiring"):
+        RobotTopology.from_response(bad_payload)

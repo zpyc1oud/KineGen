@@ -1,9 +1,41 @@
 #include "Misc/AutomationTest.h"
 
+#include "Chaos/PBDJointConstraintTypes.h"
+#include "Chaos/UERLChaosActuatorMath.h"
 #include "Chaos/UERLChaosTestStepHelper.h"
 #include "UERLBoundRobotBatch.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FUERLSwingDriveSettingsTest,
+	"UERL.Unit.Robot.PhysicsBackend.SwingDriveSettings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUERLSwingDriveSettingsTest::RunTest(const FString& Parameters)
+{
+	FConstraintInstance Constraint;
+	Constraint.SetAngularSwing1Motion(EAngularConstraintMotion::ACM_Free);
+	Constraint.SetAngularSwing2Motion(EAngularConstraintMotion::ACM_Free);
+	UERLChaosMath::FSimDriveActuator Drive;
+	Drive.bHasSwing = true;
+	Drive.Axes[0] = {EUERLJointCoordinate::Swing1, 0, 0, 100.0, 1.0, 10.0};
+	Drive.AxisCount = 1;
+	TestFalse(TEXT("Cannot drive a passive unlocked swing axis"), Drive.SupportsSwingDrive(Constraint));
+	Drive.Axes[1] = {EUERLJointCoordinate::Swing2, 1, 1, 100.0, 1.0, 90.0};
+	Drive.AxisCount = 2;
+	TestTrue(TEXT("Independent torque limits are allowed"), Drive.SupportsSwingDrive(Constraint));
+	Chaos::FPBDJointSettings Settings;
+	UERLChaosMath::ConfigureDriveSettings(Settings, Drive, 1.0f);
+	TestEqual(TEXT("Swing1 limit in UE units"), double(Settings.AngularDriveMaxTorque.Z), 100000.0);
+	TestEqual(TEXT("Swing2 limit in UE units"), double(Settings.AngularDriveMaxTorque.Y), 900000.0);
+	Drive.Axes[1].Damping = 2.0;
+	TestFalse(TEXT("Chaos shares swing damping"), Drive.SupportsSwingDrive(Constraint));
+	Drive.Axes[1].Damping = 1.0;
+	Drive.Axes[1].Stiffness = 200.0;
+	TestFalse(TEXT("Chaos shares swing stiffness"), Drive.SupportsSwingDrive(Constraint));
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FUERLPhysicsBackendContractTest,

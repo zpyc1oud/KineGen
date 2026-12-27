@@ -229,4 +229,29 @@ bool FUERLGenericRobotKinematicsRootReferenceTest::RunTest(const FString& Parame
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FUERLGenericRobotKinematicsMultiDofRoundTripTest,
+	"UERL.Unit.Robot.GenericKinematics.MultiDofSwingTwistRoundTrip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUERLGenericRobotKinematicsMultiDofRoundTripTest::RunTest(const FString& Parameters)
+{
+	const FTransform ParentFrame(
+		FQuat(FVector(0.3, -0.5, 0.8).GetSafeNormal(), 0.7),
+		FVector(15.0, -25.0, 40.0));
+	const double ExpectedSwing1 = 0.42;
+	const double ExpectedSwing2 = -0.31;
+	const double ExpectedTwist = 0.55;
+	const FTransform ChildFrame = FTransform(
+		ComposeGenericAngularRotation(ExpectedSwing1, ExpectedSwing2, ExpectedTwist)) * ParentFrame;
+
+	TestTrue(TEXT("swing1 round-trips"), FMath::IsNearlyEqual(
+		MeasureGenericJointPosition(ChildFrame, ParentFrame, EUERLJointCoordinate::Swing1), ExpectedSwing1, 1.0e-5));
+	TestTrue(TEXT("swing2 round-trips"), FMath::IsNearlyEqual(
+		MeasureGenericJointPosition(ChildFrame, ParentFrame, EUERLJointCoordinate::Swing2), ExpectedSwing2, 1.0e-5));
+	TestTrue(TEXT("twist round-trips"), FMath::IsNearlyEqual(
+		MeasureGenericJointPosition(ChildFrame, ParentFrame, EUERLJointCoordinate::Twist), ExpectedTwist, 1.0e-5));
+	return true;
+}
+
 #endif

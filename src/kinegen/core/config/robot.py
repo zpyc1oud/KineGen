@@ -164,8 +164,8 @@ def _validate_topology_bodies(
         raise ValueError("topology kinematic bodies must contain only the root")
     if fixed_base != (body_motion_types[root_body_index] == "kinematic"):
         raise ValueError("topology fixed_base does not match the root motion type")
-    if len(joints_value) != len(body_names) - 1:
-        raise ValueError("topology must contain one joint per non-root body")
+    if len(joints_value) < len(body_names) - 1:
+        raise ValueError("topology must contain at least one joint per non-root body")
     return body_names, body_motion_types, root_body_index, fixed_base, joints_value
 
 
@@ -186,6 +186,7 @@ def _parse_topology_joint(
     body_count: int,
     seen_joint_names: set[str],
     parent_by_child: dict[int, int],
+    coords_by_child: dict[int, set[str]],
 ) -> JointTopology:
     if not isinstance(item, Mapping) or set(item) != _JOINT_KEYS:
         raise ValueError("topology joint keys are invalid")
@@ -197,9 +198,8 @@ def _parse_topology_joint(
     child = item["child_body_index"]
     if type(parent) is not int or type(child) is not int or not (0 <= parent < body_count and 0 <= child < body_count):
         raise ValueError("topology joint body indices are invalid")
-    if parent == child or child in parent_by_child:
+    if parent == child:
         raise ValueError("topology joint parent/child wiring is invalid")
-    parent_by_child[child] = parent
     degrees_of_freedom = item["degrees_of_freedom"]
     if type(degrees_of_freedom) is not int or degrees_of_freedom != 1:
         raise ValueError("topology joints must have exactly one degree of freedom")
@@ -211,6 +211,15 @@ def _parse_topology_joint(
     expected_type, expected_unit = _COORDINATE_METADATA[coordinate]
     if coordinate_type != expected_type or unit != expected_unit:
         raise ValueError("topology joint coordinate metadata is inconsistent")
+    if child in parent_by_child:
+        if parent_by_child[child] != parent or coordinate_type != "revolute" or coordinate in coords_by_child[child]:
+            raise ValueError("topology joint parent/child wiring is invalid")
+        if any(_COORDINATE_METADATA[existing][0] != "revolute" for existing in coords_by_child[child]):
+            raise ValueError("topology joint parent/child wiring is invalid")
+        coords_by_child[child].add(coordinate)
+    else:
+        parent_by_child[child] = parent
+        coords_by_child[child] = {coordinate}
     default_position_value = _as_finite_float(item["default_position"], "topology joint default position is invalid")
     lower_value, upper_value = _parse_joint_limits(item["lower_limit"], item["upper_limit"])
     child_frame = _constraint_frame_from_payload(
@@ -264,8 +273,10 @@ class RobotTopology:
         body_names, body_motion_types, root_body_index, fixed_base, joints_value = _validate_topology_bodies(payload)
         seen_joint_names: set[str] = set()
         parent_by_child: dict[int, int] = {}
+        coords_by_child: dict[int, set[str]] = {}
         joints = tuple(
-            _parse_topology_joint(item, len(body_names), seen_joint_names, parent_by_child) for item in joints_value
+            _parse_topology_joint(item, len(body_names), seen_joint_names, parent_by_child, coords_by_child)
+            for item in joints_value
         )
         _validate_topology_tree(len(body_names), root_body_index, parent_by_child)
         return cls(body_names, body_motion_types, root_body_index, fixed_base, joints)

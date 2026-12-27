@@ -34,6 +34,11 @@ UERLROBOT_API FTransform RecoverGenericRobotRootWorld(
 	const FTransform& RootBodyReference,
 	const FTransform& RootBodyWorld);
 
+UERLROBOT_API FQuat ComposeGenericAngularRotation(
+	double Swing1Rad,
+	double Swing2Rad,
+	double TwistRad);
+
 UERLROBOT_API double MeasureGenericJointPosition(
 	const FTransform& ChildFrameWorld,
 	const FTransform& ParentFrameWorld,

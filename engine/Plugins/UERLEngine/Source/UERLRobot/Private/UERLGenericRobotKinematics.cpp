@@ -105,6 +105,16 @@ FTransform RecoverGenericRobotRootWorld(
 	return RootBodyReference.Inverse() * RootBodyWorld;
 }
 
+FQuat ComposeGenericAngularRotation(
+	double Swing1Rad,
+	double Swing2Rad,
+	double TwistRad)
+{
+	const FQuat Swing = FQuat::MakeFromRotationVector(FVector(0.0, Swing2Rad, Swing1Rad));
+	const FQuat Twist(FVector::XAxisVector, TwistRad);
+	return (Swing * Twist).GetNormalized();
+}
+
 double MeasureGenericJointPosition(
 	const FTransform& ChildFrameWorld,
 	const FTransform& ParentFrameWorld,
@@ -115,9 +125,25 @@ double MeasureGenericJointPosition(
 	checkf(!AxisWorld.IsNearlyZero(), TEXT("generic joint constraint axis is zero"));
 	if (IsGenericAngularCoordinate(Coordinate))
 	{
-		const FQuat RelativeRotation = ChildFrameWorld.GetRelativeTransform(
+		FQuat RelativeRotation = ChildFrameWorld.GetRelativeTransform(
 			ParentFrameWorld).GetRotation().GetNormalized();
-		return RelativeRotation.GetTwistAngle(GenericJointCoordinateAxis(Coordinate));
+		if (RelativeRotation.W < 0.0)
+		{
+			RelativeRotation = -RelativeRotation;
+		}
+		FQuat Swing;
+		FQuat Twist;
+		RelativeRotation.ToSwingTwist(FVector::XAxisVector, Swing, Twist);
+		if (Coordinate == EUERLJointCoordinate::Twist)
+		{
+			return Twist.GetTwistAngle(FVector::XAxisVector);
+		}
+		if (Swing.W < 0.0)
+		{
+			Swing = -Swing;
+		}
+		const FVector SwingVec = Swing.ToRotationVector();
+		return Coordinate == EUERLJointCoordinate::Swing1 ? SwingVec.Z : SwingVec.Y;
 	}
 	return FVector::DotProduct(
 		ChildFrameWorld.GetLocation() - ParentFrameWorld.GetLocation(), AxisWorld) / 100.0;

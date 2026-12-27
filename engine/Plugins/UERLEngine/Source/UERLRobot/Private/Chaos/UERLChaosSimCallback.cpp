@@ -242,7 +242,7 @@ namespace
 				DriveActuators = Input.DriveActuators;
 				BuildDriveBatchesPT();
 				EffortActuators = Input.EffortActuators;
-				LastAppliedDriveTargets.Init(std::numeric_limits<float>::quiet_NaN(), DriveActuators.Num());
+				LastAppliedDriveTargets.Init(std::numeric_limits<float>::quiet_NaN(), DriveActuators.Num() * 3);
 				bDriveParamsDirty = true;
 			}
 			if (Input.bSlotGroundUpsUpdated && !Input.bTopologyUpdated)
@@ -271,7 +271,10 @@ namespace
 				{
 					if (Input.ResetSlotIndices.Contains(DriveActuators[DriveIdx].SlotIdx))
 					{
-						LastAppliedDriveTargets[DriveIdx] = std::numeric_limits<float>::quiet_NaN();
+						for (int32 AxisSlot = 0; AxisSlot < 3; ++AxisSlot)
+						{
+							LastAppliedDriveTargets[DriveIdx * 3 + AxisSlot] = std::numeric_limits<float>::quiet_NaN();
+						}
 					}
 				}
 				bTargetsDirty = true;
@@ -322,27 +325,64 @@ namespace
 				{
 					ApplyDriveParamsPT(*HandlePT, Drive, TorqueScale);
 				}
-				if (!(TorqueScale > 0.0f) || !Targets.IsValidIndex(Drive.FlatTargetIndex))
+				if (!(TorqueScale > 0.0f) || Drive.AxisCount <= 0)
 				{
 					continue;
 				}
-				const float Target = Targets[Drive.FlatTargetIndex];
-				if (!FMath::IsFinite(Target))
+				double Swing1Target = 0.0;
+				double Swing2Target = 0.0;
+				double TwistTarget = 0.0;
+				bool bAllTargetsValid = true;
+				bool bAnyTargetChanged = bDriveParamsDirty || bTargetsDirty;
+				float AxisTargets[3] = { 0.0f, 0.0f, 0.0f };
+				for (int32 AxisIdx = 0; AxisIdx < Drive.AxisCount; ++AxisIdx)
+				{
+					const FSimDriveAxis& Axis = Drive.Axes[AxisIdx];
+					if (!Targets.IsValidIndex(Axis.FlatTargetIndex))
+					{
+						bAllTargetsValid = false;
+						break;
+					}
+					const float Target = Targets[Axis.FlatTargetIndex];
+					if (!FMath::IsFinite(Target))
+					{
+						bAllTargetsValid = false;
+						break;
+					}
+					AxisTargets[AxisIdx] = Target;
+					const float Cached = LastAppliedDriveTargets[DriveIdx * 3 + AxisIdx];
+					if (!FMath::IsFinite(Cached) || Cached != Target)
+					{
+						bAnyTargetChanged = true;
+					}
+					if (Axis.Coordinate == EUERLJointCoordinate::Swing1) { Swing1Target = Target; }
+					else if (Axis.Coordinate == EUERLJointCoordinate::Swing2) { Swing2Target = Target; }
+					else if (Axis.Coordinate == EUERLJointCoordinate::Twist) { TwistTarget = Target; }
+				}
+				if (!bAllTargetsValid)
 				{
 					continue;
 				}
-				float& Cached = LastAppliedDriveTargets[DriveIdx];
-				if (bDriveParamsDirty || bTargetsDirty || !FMath::IsFinite(Cached) || Cached != Target)
+				if (bAnyTargetChanged)
 				{
-					Cached = Target;
-					HandlePT->SetAngularDrivePositionTarget(
-						FQuat(GenericJointCoordinateAxis(Drive.Coordinate), Target));
+					for (int32 AxisIdx = 0; AxisIdx < Drive.AxisCount; ++AxisIdx)
+					{
+						LastAppliedDriveTargets[DriveIdx * 3 + AxisIdx] = AxisTargets[AxisIdx];
+					}
+					const FQuat TargetQuat = (Drive.AxisCount == 1)
+						? FQuat(GenericJointCoordinateAxis(Drive.Axes[0].Coordinate), AxisTargets[0])
+						: ComposeGenericAngularRotation(Swing1Target, Swing2Target, TwistTarget);
+					HandlePT->SetAngularDrivePositionTarget(TargetQuat);
 					HandlePT->SetAngularDriveVelocityTarget(FVector::ZeroVector);
 				}
-				if (LatestJointTorques.IsValidIndex(Drive.FlatJointIndex))
+				for (int32 AxisIdx = 0; AxisIdx < Drive.AxisCount; ++AxisIdx)
 				{
-					LatestJointTorques[Drive.FlatJointIndex] = ComputeDriveAppliedTorquePT(
-						Drive, Target, TorqueScale);
+					const FSimDriveAxis& Axis = Drive.Axes[AxisIdx];
+					if (LatestJointTorques.IsValidIndex(Axis.FlatJointIndex))
+					{
+						LatestJointTorques[Axis.FlatJointIndex] = ComputeDriveAppliedTorquePT(
+							Drive, Axis, AxisTargets[AxisIdx], TorqueScale);
+					}
 				}
 			}
 			return bAllReady;
@@ -601,6 +641,7 @@ namespace
 		FString& OutError)
 	{
 		const int32 TargetsPerSlot = Model.Actuators.Num();
+		TMap<Chaos::FJointConstraintPhysicsProxy*, int32> DriveIndexByProxy;
 		for (const FUERLActuatorConfig& Actuator : Model.Actuators)
 		{
 			const FUERLJointTopology* Joint = Model.Topology.Joints.IsValidIndex(Actuator.JointIndex)
@@ -635,20 +676,46 @@ namespace
 						*Actuator.JointName.ToString(), SlotIdx);
 					return false;
 				}
-				FSimDriveActuator& Drive = OutDrives.AddDefaulted_GetRef();
-				Drive.SlotIdx = SlotIdx;
-				Drive.FlatJointIndex = FlatJointIndex;
-				Drive.JointProxy = JointProxy;
-				Drive.Child = ChildHandle;
-				Drive.Parent = ParentHandle;
-				Drive.ChildRefRotation = Constraint->GetRefFrame(EConstraintFrame::Frame1).GetRotation();
-				Drive.ParentRefRotation = Constraint->GetRefFrame(EConstraintFrame::Frame2).GetRotation();
-				Drive.Coordinate = Joint->Coordinate;
-				Drive.bTwist = Actuator.Coordinate == UERLJointCoordinateName(EUERLJointCoordinate::Twist);
-				Drive.Stiffness = EffStiffness;
-				Drive.Damping = EffDamping;
-				Drive.EffortLimit = EffLimit;
-				Drive.FlatTargetIndex = FlatTargetIndex;
+				int32 DriveIdx = INDEX_NONE;
+				if (const int32* Existing = DriveIndexByProxy.Find(JointProxy))
+				{
+					DriveIdx = *Existing;
+				}
+				else
+				{
+					DriveIdx = OutDrives.Num();
+					DriveIndexByProxy.Add(JointProxy, DriveIdx);
+					FSimDriveActuator& NewDrive = OutDrives.AddDefaulted_GetRef();
+					NewDrive.SlotIdx = SlotIdx;
+					NewDrive.JointProxy = JointProxy;
+					NewDrive.Child = ChildHandle;
+					NewDrive.Parent = ParentHandle;
+					NewDrive.ChildRefRotation = Constraint->GetRefFrame(EConstraintFrame::Frame1).GetRotation();
+					NewDrive.ParentRefRotation = Constraint->GetRefFrame(EConstraintFrame::Frame2).GetRotation();
+				}
+				FSimDriveActuator& Drive = OutDrives[DriveIdx];
+				if (Drive.AxisCount >= 3)
+				{
+					OutError = FString::Printf(
+						TEXT("Chaos callback drive actuator '%s' on Slot %d exceeds 3 angular axes"),
+						*Actuator.JointName.ToString(), SlotIdx);
+					return false;
+				}
+				FSimDriveAxis& Axis = Drive.Axes[Drive.AxisCount++];
+				Axis.Coordinate = Joint->Coordinate;
+				Axis.FlatJointIndex = FlatJointIndex;
+				Axis.FlatTargetIndex = FlatTargetIndex;
+				Axis.Stiffness = EffStiffness;
+				Axis.Damping = EffDamping;
+				Axis.EffortLimit = EffLimit;
+				if (Joint->Coordinate == EUERLJointCoordinate::Twist)
+				{
+					Drive.bHasTwist = true;
+				}
+				else
+				{
+					Drive.bHasSwing = true;
+				}
 				continue;
 			}
 			if (!ChildHandle || !ParentHandle)
@@ -674,6 +741,18 @@ namespace
 			Effort.Law.Damping = EffDamping;
 			Effort.Law.EffortLimit = EffLimit;
 			Effort.FlatTargetIndex = FlatTargetIndex;
+		}
+		for (const auto& Entry : DriveIndexByProxy)
+		{
+			const FSimDriveActuator& Drive = OutDrives[Entry.Value];
+			const int32 JointIdx = Drive.Axes[0].FlatJointIndex - SlotIdx * Model.JointsPerSlot;
+			if (!Drive.SupportsSwingDrive(*Slot.Constraints[JointIdx]))
+			{
+				OutError = FString::Printf(
+					TEXT("Chaos constraint '%s' on Slot %d requires position drives on both unlocked swing axes with equal stiffness and damping"),
+					*Model.Topology.Joints[JointIdx].GetConstraintName().ToString(), SlotIdx);
+				return false;
+			}
 		}
 		return true;
 	}
