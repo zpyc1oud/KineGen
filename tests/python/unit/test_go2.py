@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from kinegen.tasks.go2.config import Go2TaskConfig
@@ -89,6 +91,8 @@ def test_go2_task_step_uses_shared_mdp_rewards_terminations_and_commands() -> No
     from kinegen.core.direct.robot_observation import ObservationShapeTable
     from kinegen.core.direct.types import PhysicalCommandBatch, StepContext
     from kinegen.core.mdp.lib.commands import UniformVelocityCommand
+    from kinegen.core.mdp.managers.curriculum import CurriculumStep
+    from kinegen.tasks.go2.env_cfg import create_go2_curriculum_manager
     from kinegen.tasks.go2.task import Go2Task
 
     topology = RobotTopology(
@@ -172,7 +176,75 @@ def test_go2_task_step_uses_shared_mdp_rewards_terminations_and_commands() -> No
     metrics = task.collect_metrics(ctx, terms)
     assert "go2/linear_velocity_error" in metrics
 
+    rough = Go2Task(Go2TaskConfig(rough=True), batch_size=2, robot_spec=spec, observation_shapes=shapes)
+    transition["robot.body.base.body_pose"][:, 0] = 3.98
+    edge = rough.compute_terminations(ctx)
+    assert edge.terminated.tolist() == [True, False]
+    assert edge.truncated.tolist() == [False, True]
+    assert edge.reason["tile_complete"].tolist() == [False, True]
+    assert edge.reason["timeout"].tolist() == [False, False]
+    levels = create_go2_curriculum_manager(rough.go2_config, 2, "cpu", 42)
+    progress = levels.update(
+        CurriculumStep(
+            transition_state=transition,
+            metrics={},
+            state_valid=ctx.state_valid,
+            terminated=edge.terminated,
+            truncated=edge.truncated,
+            episode_lengths=ctx.episode_steps,
+            transition_dt=0.02,
+            command_velocity=torch.tensor([[0.5, 0.0]] * 2),
+        )
+    )
+    assert progress["Curriculum/terrain/promoted"] == 1
+    assert progress["Curriculum/terrain/demoted"] == 1
+
     unbound = Go2Task(Go2TaskConfig(), batch_size=2)
     unbound.align_batch(4)
     assert isinstance(unbound.command_source, UniformVelocityCommand)
     assert unbound.command_source.batch_size == 4
+
+
+def test_go2_evaluation_distinguishes_tile_timeout_contact_and_fault() -> None:
+    import torch
+
+    from kinegen.tasks.evaluation import EvaluationSummary
+    from kinegen.tasks.go2.task import Go2Evaluator
+
+    evaluator = Go2Evaluator(50)
+    zeros = torch.zeros(5)
+    metrics = {
+        "go2/linear_velocity_error": torch.tensor([0.5, 0.5, 0.5, 0.0, 0.5]),
+        "go2/yaw_rate_error": zeros,
+        "go2/body_height": zeros,
+        "go2/base_contact": torch.tensor([0, 0, 1, 0, 0]),
+        "Episode_Termination/tile_complete": torch.tensor([1, 0, 0, 0, 0]),
+        "Episode_Termination/timeout": torch.tensor([0, 1, 1, 0, 0]),
+    }
+    for _ in range(2):
+        evaluator.observe({}, zeros, metrics, zeros, torch.tensor([True, True, True, True, False]), zeros)
+    result = evaluator.finish(EvaluationSummary("KineGen-Go2-Rough", Path("model.pt"), 2, 8, 1.0, 0.0))
+    assert result.tiles_completed == result.timeouts == result.other_terminations == 2
+    assert result.base_contact_rate == pytest.approx(0.25)
+    assert result.survival_rate == pytest.approx(3 / 5)
+    assert result.mean_planar_error_mps == pytest.approx(0.5)
+
+    evaluator.observe({}, zeros, {}, zeros, torch.ones(5, dtype=torch.bool), zeros)
+    result = evaluator.finish(EvaluationSummary("KineGen-Go2-Rough", Path("model.pt"), 3, 13, 1.0, 0.0))
+    assert result.other_terminations == 7
+    assert result.survival_rate == 0
+    assert result.measured_seconds == pytest.approx(0.04)
+    assert result.mean_planar_error_mps == pytest.approx(0.5)
+
+
+def test_go2_evaluation_requires_at_least_one_scored_step() -> None:
+    import torch
+
+    from kinegen.tasks.evaluation import EvaluationSummary
+    from kinegen.tasks.go2.task import Go2Evaluator
+
+    evaluator = Go2Evaluator(50)
+    zeros = torch.zeros(1)
+    evaluator.observe({}, zeros, {}, zeros, torch.tensor([True]), zeros)
+    with pytest.raises(ValueError, match="no valid measurements"):
+        evaluator.finish(EvaluationSummary("KineGen-Go2-Rough", Path("model.pt"), 1, 1, 1.0, 0.0))

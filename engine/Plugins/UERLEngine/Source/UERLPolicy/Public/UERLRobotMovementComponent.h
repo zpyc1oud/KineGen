@@ -261,5 +261,8 @@ private:
 	float ManualYawRateDegPerSec = 0.0f;
 	FVector PendingDirectMoveVelocity = FVector::ZeroVector;
 	bool bHasPendingDirectMove = false;
+	uint64 MoveInputFrame = MAX_uint64;
+	FVector FrameMoveInput = FVector::ZeroVector;
+	bool bFrameDirectMove = false;
 	bool bWarnedCustomPolicyInStandardMode = false;
 };

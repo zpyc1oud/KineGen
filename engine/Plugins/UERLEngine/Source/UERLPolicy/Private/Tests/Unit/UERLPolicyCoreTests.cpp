@@ -8,6 +8,8 @@
 #include "UERLPolicyCore.h"
 #include "UERLPolicyTestHelpers.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FUERLPolicyCoreBlendRampTest,
 	"UERL.Unit.Policy.Core.BlendRamp",
@@ -58,7 +60,10 @@ bool FUERLPolicyCoreBlendRampTest::RunTest(const FString& Parameters)
 
 	WriteBackRamp.SyncExternalProperty(ComponentProperty, 0.0f, 1.0f);
 	TestTrue(TEXT("Write-back frame 2 sync preserves active blend"), WriteBackRamp.IsBlending());
-	WriteBackRamp.Advance(0.2f);
+	WriteBackRamp.Advance(0.1f);
+	WriteBackRamp.SyncExternalProperty(ComponentProperty, 0.0f, 1.0f);
+	TestTrue(TEXT("Re-reading the same component value within a frame preserves progress"), WriteBackRamp.Value() > ComponentProperty);
+	WriteBackRamp.Advance(0.1f);
 	TestTrue(TEXT("Write-back frame 2 completes to 1.0"), FMath::IsNearlyEqual(WriteBackRamp.Value(), 1.0f, 1e-5f));
 
 	FUERLScalarBlendRamp OverrideRamp;
@@ -517,3 +522,5 @@ bool FUERLPolicyCoreEndToEndStepTest::RunTest(const FString& Parameters)
 
 	return true;
 }
+
+#endif

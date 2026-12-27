@@ -37,6 +37,7 @@ from kinegen.tasks.locomotion import (
     build_rsl_rl_ppo_cfg,
     rough_spawn_event,
     rough_terrain_levels,
+    tile_complete_mask,
 )
 
 SHARED_WORLD_ENV_ID = "uerl.environment.shared_world"
@@ -225,6 +226,11 @@ def create_go2_runner_config(rough: bool) -> RslRlRunnerConfig:
     )
 
 
+def go2_tile_complete(xy: torch.Tensor) -> torch.Tensor:
+    # Allow a final control step before the worker's hard tile boundary.
+    return tile_complete_mask(xy, edge_margin_m=0.03)
+
+
 def create_go2_curriculum_manager(
     config: DirectTaskConfig, num_envs: int, device: str, run_seed: int
 ) -> CurriculumManager:
@@ -232,6 +238,7 @@ def create_go2_curriculum_manager(
         num_envs=num_envs,
         max_episode_length_s=config.max_episode_duration_s or 20.0,
         pose_field="robot.body.base.body_pose",
+        completion=go2_tile_complete,
         device=device,
         run_seed=run_seed,
     )

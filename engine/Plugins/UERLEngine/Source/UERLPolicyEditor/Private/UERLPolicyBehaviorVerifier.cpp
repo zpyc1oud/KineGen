@@ -310,9 +310,11 @@ bool FUERLBehaviorVerificationSession::Start(
 	UWorld* ExternalWorld,
 	bool bStrictPhysics,
 	int32 SinglePhaseIndex,
-	FString& OutError)
+	FString& OutError,
+	TOptional<FVector> InGroundCm)
 {
 	Shutdown();
+	GroundCm = InGroundCm;
 	OutError.Reset();
 
 	if (!InAsset.ValidateForDeployment(OutError))
@@ -428,21 +430,23 @@ bool FUERLBehaviorVerificationSession::SpawnScenarioActors(FString& OutError)
 		return false;
 	}
 
-	AStaticMeshActor* Ground = SpawnVerificationGround(*World);
-	if (!Ground)
+	if (!GroundCm.IsSet())
 	{
-		OutError = TEXT("Failed to spawn verification ground surface.");
-		return false;
+		GroundActor = SpawnVerificationGround(*World);
+		if (!GroundActor.IsValid())
+		{
+			OutError = TEXT("Failed to spawn verification ground surface.");
+			return false;
+		}
 	}
-	GroundActor = Ground;
 
-	const double SpawnZ = ComputeSafeSpawnHeightAboveFloor(*PolicyAsset);
+	const FVector Spawn = GroundCm.Get(FVector::ZeroVector) + FVector::UpVector * ComputeSafeSpawnHeightAboveFloor(*PolicyAsset);
 	UE_LOG(
 		LogUERLPolicyBehaviorVerifier,
 		Verbose,
 		TEXT("Spawning policy '%s' at Z=%.2f cm"),
 		*PolicyAsset->GetName(),
-		SpawnZ);
+		Spawn.Z);
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
@@ -450,7 +454,7 @@ bool FUERLBehaviorVerificationSession::SpawnScenarioActors(FString& OutError)
 	{
 		AUERLRobotPawn* Pawn = World->SpawnActor<AUERLRobotPawn>(
 			AUERLRobotPawn::StaticClass(),
-			FVector(0.0, 0.0, SpawnZ),
+			Spawn,
 			FRotator::ZeroRotator,
 			SpawnParams);
 		if (!Pawn || !Pawn->RobotMesh || !Pawn->RobotMovement)
@@ -492,7 +496,7 @@ bool FUERLBehaviorVerificationSession::SpawnScenarioActors(FString& OutError)
 
 	ASkeletalMeshActor* SkelActor = World->SpawnActor<ASkeletalMeshActor>(
 		ASkeletalMeshActor::StaticClass(),
-		FVector(0.0, 0.0, SpawnZ),
+		Spawn,
 		FRotator::ZeroRotator,
 		SpawnParams);
 	if (!SkelActor || !SkelActor->GetSkeletalMeshComponent())
@@ -799,7 +803,7 @@ void FUERLBehaviorVerificationSession::Step(float DeltaSeconds)
 	}
 
 	TargetWorld->Tick(ELevelTick::LEVELTICK_All, StepDt);
-	if (bOwnsWorld)
+	if (bOwnsWorld || GroundCm.IsSet())
 	{
 		++GFrameCounter;
 	}
@@ -986,11 +990,13 @@ TArray<FUERLBehaviorPhaseSpec> UERLPolicyBehaviorVerifier::BuildStandardPhases(c
 bool UERLPolicyBehaviorVerifier::RunSynchronous(
 	UUERLPolicyAsset& Asset,
 	FUERLBehaviorVerificationReport& OutReport,
-	bool bStrictPhysics)
+	bool bStrictPhysics,
+	const FUERLVerificationTerrain* Terrain)
 {
 	FUERLBehaviorVerificationSession Session;
 	FString StartError;
-	if (!Session.Start(Asset, nullptr, bStrictPhysics, INDEX_NONE, StartError))
+	if (!Session.Start(Asset, Terrain ? &Terrain->World : nullptr, bStrictPhysics, INDEX_NONE, StartError,
+		Terrain ? TOptional<FVector>(Terrain->GroundCm) : TOptional<FVector>()))
 	{
 		OutReport = FUERLBehaviorVerificationReport();
 		OutReport.Status = EUERLBehaviorVerificationStatus::Failed;

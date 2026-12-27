@@ -19,6 +19,7 @@
 #include "Serialization/JsonWriter.h"
 #include "UERLPolicyLog.h"
 #include "UERLPolicyPhysicsGate.h"
+#include "UERLFixedControl.h"
 
 namespace
 {
@@ -80,6 +81,7 @@ namespace
 		UWorld& World,
 		const UUERLPolicyAsset* PolicyAsset,
 		const FUERLPolicyController& Controller,
+		const FUERLSolverClockSnapshot& Clock,
 		double ObservationDtSeconds,
 		bool bIsBootstrapTick)
 	{
@@ -107,6 +109,8 @@ namespace
 		const TSharedRef<FJsonObject> StepObj = MakeShared<FJsonObject>();
 		StepObj->SetNumberField(TEXT("step_index"), RecordedSteps.Num());
 		StepObj->SetBoolField(TEXT("is_bootstrap"), bIsBootstrapTick);
+		StepObj->SetNumberField(TEXT("solver_frame"), Clock.Frame);
+		StepObj->SetNumberField(TEXT("solver_time_s"), Clock.SolverTime);
 		StepObj->SetNumberField(TEXT("observation_dt_s"), ObservationDtSeconds);
 		StepObj->SetNumberField(TEXT("episode_elapsed_s"), Controller.LastEpisodeElapsedSeconds());
 		StepObj->SetBoolField(TEXT("apply_ok"), true);
@@ -357,7 +361,8 @@ bool FUERLPolicyRuntimeHost::Start(
 		bHasMeasuredGroundOrigin = true;
 	}
 
-	if (!Controller.InitializeFromBytes(
+	if (!AcquireUERLFixedPhysicsTick(World, Parsed.Timing().PhysicsDt, FixedPhysicsTick, OutError)
+		|| !Controller.InitializeFromBytes(
 		World,
 		PolicyAsset.ArtifactBytes,
 		Config,
@@ -397,8 +402,42 @@ bool FUERLPolicyRuntimeHost::Start(
 	return true;
 }
 
+void FUERLPolicyRuntimeHost::BindFixedControl(
+	UActorComponent& Component, TFunction<FUERLPolicyRuntimeSettings()> ReadSettings)
+{
+	if (!FixedPhysicsTick)
+	{
+		return;
+	}
+	const TWeakObjectPtr<UActorComponent> Source(&Component);
+	FixedControl = MakeShared<FUERLFixedControl>();
+	FixedControl->StepsUntilControl = [this, Source]()
+	{
+		if (!Source.IsValid() || !Source->IsComponentTickEnabled() || bBootstrapPending
+			|| CachedTiming.DecimationMin != CachedTiming.DecimationMax)
+		{
+			return MAX_int32;
+		}
+		const int32 Elapsed = FMath::RoundToInt(StepAccumulator.GetPhysicsSeconds() / CachedTiming.PhysicsDt);
+		return FMath::Max(1, CachedTiming.DecimationMin - Elapsed);
+	};
+	FixedControl->AfterPhysics = [this, Source, ReadSettings = MoveTemp(ReadSettings)](float Seconds)
+	{
+		UActorComponent* Driver = Source.Get();
+		if (Driver && Driver->IsComponentTickEnabled() && Driver->GetWorld() && Driver->GetOwner()
+			&& CachedTiming.DecimationMin == CachedTiming.DecimationMax)
+		{
+			Tick(*Driver->GetWorld(), *Driver->GetOwner(), Seconds, false, ReadSettings(), true);
+		}
+	};
+	RegisterUERLFixedControl(FixedPhysicsTick, FixedControl.ToSharedRef());
+}
+
 void FUERLPolicyRuntimeHost::Stop()
 {
+	FixedControl.Reset();
+	IntermediateSeconds = 0.0f;
+	FixedPhysicsTick.Reset();
 	if (!bRunning && !Controller.IsInitialized() && !bFaulted)
 	{
 		Callbacks = FUERLPolicyRuntimeCallbacks();
@@ -514,6 +553,12 @@ bool FUERLPolicyRuntimeHost::SwitchBehavior(
 	NewConfig.GroundTraceChannel = Settings.GroundTraceChannel;
 	NewConfig.bPreserveAuthoredCollisionProfile = true;
 
+	TSharedPtr<FUERLFixedPhysicsTick> NewPhysicsTick;
+	if (!AcquireUERLFixedPhysicsTick(World, NewParsed.Timing().PhysicsDt, NewPhysicsTick, OutError))
+	{
+		LastError = OutError;
+		return false;
+	}
 	if (!Controller.HotSwap(
 		World,
 		NewAsset.ArtifactBytes,
@@ -532,6 +577,7 @@ bool FUERLPolicyRuntimeHost::SwitchBehavior(
 		return false;
 	}
 
+	FixedPhysicsTick = MoveTemp(NewPhysicsTick);
 	ChannelSIUnits.Reset();
 	for (const FUERLControlChannelSpec& Spec : NewParsed.ControlInterface().Channels)
 	{
@@ -692,7 +738,8 @@ void FUERLPolicyRuntimeHost::Tick(
 	AActor& Owner,
 	float DeltaTime,
 	bool bIsBootstrapTick,
-	const FUERLPolicyRuntimeSettings& Settings)
+	const FUERLPolicyRuntimeSettings& Settings,
+	bool bIntermediate)
 {
 	if (!bRunning || bFaulted || !Controller.IsInitialized())
 	{
@@ -724,8 +771,23 @@ void FUERLPolicyRuntimeHost::Tick(
 		}
 	}
 
-	const double GameDeltaSeconds = bIsBootstrapTick
-		? 0.0 : FMath::Max(0.0, static_cast<double>(DeltaTime));
+	// The normal post-physics tick receives the entire frame, including any
+	// time already consumed by a control update inside the frame.
+	if (IntermediateFrame != GFrameCounter)
+	{
+		IntermediateFrame = GFrameCounter;
+		IntermediateSeconds = 0.0f;
+	}
+	if (bIntermediate)
+	{
+		IntermediateSeconds += DeltaTime;
+	}
+	else if (!bIsBootstrapTick)
+	{
+		DeltaTime -= IntermediateSeconds;
+		IntermediateSeconds = 0.0f;
+	}
+	const double GameDeltaSeconds = bIsBootstrapTick ? 0.0 : FMath::Max(0.0, static_cast<double>(DeltaTime));
 	AdvanceBlendRamps(static_cast<float>(GameDeltaSeconds), Settings);
 	SyncStrengthScaleToController();
 	if (!bRunning || bFaulted || !Controller.IsInitialized())
@@ -756,7 +818,11 @@ void FUERLPolicyRuntimeHost::Tick(
 		Fault(Error);
 		return;
 	}
-	if (!bIsBootstrapTick)
+	if (bIsBootstrapTick)
+	{
+		StepAccumulator.SetBaseline(Clock.Frame, Clock.SolverTime);
+	}
+	else
 	{
 		const FUERLControlStepAccumulator::EClockAdvanceStatus ClockStatus =
 			StepAccumulator.AdvanceSolverClock(Clock.Frame, Clock.SolverTime, Clock.LastDt);
@@ -844,7 +910,7 @@ void FUERLPolicyRuntimeHost::Tick(
 		return;
 	}
 
-	RecordCookedSmokeStepIfEnabled(World, ActiveAsset.Get(), Controller, ObservationSeconds, bIsBootstrapTick);
+	RecordCookedSmokeStepIfEnabled(World, ActiveAsset.Get(), Controller, Clock, ObservationSeconds, bIsBootstrapTick);
 
 	if (!bIsBootstrapTick && !CachedContactFields.IsEmpty())
 	{
@@ -926,6 +992,8 @@ void FUERLPolicyRuntimeHost::Tick(
 
 void FUERLPolicyRuntimeHost::Fault(const FString& Error)
 {
+	FixedControl.Reset();
+	FixedPhysicsTick.Reset();
 	if (bFaulted)
 	{
 		return;

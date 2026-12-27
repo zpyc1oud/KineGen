@@ -18,8 +18,8 @@ from kinegen.core.mdp.lib.commands import UniformVelocityCommand, UniformVelocit
 from kinegen.errors import ConfigError
 from kinegen.tasks.evaluation import EvaluationSummary, TaskEvaluator
 from kinegen.tasks.go2.config import SCAN, Go2CommandConfig, Go2TaskConfig
-from kinegen.tasks.go2.env_cfg import build_go2_walk_cfg
-from kinegen.tasks.locomotion import VelocityLocomotionTask, tile_complete_mask
+from kinegen.tasks.go2.env_cfg import build_go2_walk_cfg, go2_tile_complete
+from kinegen.tasks.locomotion import VelocityLocomotionTask
 
 _BASE_CONTACT_FIELD = "robot.body.base.contact_force"
 _FOOT_CONTACT_FIELDS = tuple(f"robot.body.{name.lower()}.contact_force" for name in GO2_FEET)
@@ -91,17 +91,9 @@ class Go2Task(VelocityLocomotionTask):
         result = super().compute_terminations(context)
         if not self.go2_config.rough:
             return result
-        complete = (
-            tile_complete_mask(
-                context.transition_state["robot.body.base.body_pose"][:, :2],
-                edge_margin_m=0.0,
-            )
-            & ~result.terminated
-        )
+        complete = go2_tile_complete(context.transition_state["robot.body.base.body_pose"][:, :2]) & ~result.terminated
         truncated = result.truncated | complete
-        return TerminationResult(
-            result.terminated, truncated, {**result.reason, "timeout": truncated, "tile_complete": complete}
-        )
+        return TerminationResult(result.terminated, truncated, {**result.reason, "tile_complete": complete})
 
     def align_batch(self, batch_size: int) -> None:
         super().align_batch(batch_size)
@@ -158,6 +150,10 @@ class Go2EvaluationResult:
     mean_yaw_error_rad_s: float
     mean_body_height_m: float
     base_contact_rate: float
+    tiles_completed: int
+    timeouts: int
+    other_terminations: int
+    survival_rate: float
 
 
 @final
@@ -169,6 +165,9 @@ class Go2Evaluator(TaskEvaluator):
         self._yaw_err_sum = 0.0
         self._height_sum = 0.0
         self._base_contact_episodes = 0
+        self._tiles_completed = 0
+        self._timeouts = 0
+        self._failed_slots: torch.Tensor | None = None
         self._completed = 0
 
     @override
@@ -183,29 +182,52 @@ class Go2Evaluator(TaskEvaluator):
     ) -> None:
         del observations, actions, rewards, terminal_episode_lengths
         dt = float(cast(float, metrics.get("transition_dt_s", 1.0 / self._sample_hz)))
-        self._measured_s += dt
+        completed = dones.bool()
+        if self._failed_slots is None:
+            self._failed_slots = torch.zeros_like(completed)
+        # DirectEnv skips task scoring when the entire batch faults.
+        if "go2/linear_velocity_error" not in metrics and bool(completed.all()):
+            self._failed_slots |= completed
+            self._completed += completed.numel()
+            return
 
         def metric(key: str) -> torch.Tensor:
-            value = metrics[f"go2/{key}"]
+            value = metrics[key]
             if not isinstance(value, torch.Tensor):
-                raise TypeError(f"Go2 metric {key} must be a tensor")
+                raise TypeError(f"Metric {key} must be a tensor")
             return value
 
-        xy_err = metric("linear_velocity_error")
-        yaw_err = metric("yaw_rate_error")
-        height = metric("body_height")
-        base_contact = metric("base_contact")
+        xy_err = metric("go2/linear_velocity_error")
+        yaw_err = metric("go2/yaw_rate_error")
+        height = metric("go2/body_height")
+        if bool(completed.any()):
+            contact = completed & (metric("go2/base_contact") > 0.5)
+            tiles = (
+                completed & ~contact & metric("Episode_Termination/tile_complete").bool()
+                if "Episode_Termination/tile_complete" in metrics
+                else torch.zeros_like(completed)
+            )
+            timed_out = completed & ~contact & ~tiles & metric("Episode_Termination/timeout").bool()
+            self._failed_slots |= completed & ~(tiles | timed_out)
+            self._completed += int(completed.sum().item())
+            self._base_contact_episodes += int(contact.sum().item())
+            self._tiles_completed += int(tiles.sum().item())
+            self._timeouts += int(timed_out.sum().item())
+            # Unscored rows are zero-filled by DirectEnv, not zero tracking error.
+            scored = ~completed | contact | tiles | timed_out
+            xy_err, yaw_err, height = xy_err[scored], yaw_err[scored], height[scored]
+            if not xy_err.numel():
+                return
+        self._measured_s += dt
         self._xy_err_sum += float(xy_err.mean().item()) * dt
         self._yaw_err_sum += float(yaw_err.mean().item()) * dt
         self._height_sum += float(height.mean().item()) * dt
-        completed = dones.bool()
-        if bool(completed.any()):
-            self._completed += int(completed.sum().item())
-            self._base_contact_episodes += int((base_contact[completed] > 0.5).sum().item())
 
     @override
     def finish(self, summary: EvaluationSummary) -> Go2EvaluationResult:
-        denom = max(self._measured_s, 1e-9)
+        if not self._measured_s:
+            raise ValueError("Go2 evaluation has no valid measurements")
+        denom = self._measured_s
         episodes = max(self._completed, 1)
         return Go2EvaluationResult(
             task_id=summary.task_id,
@@ -219,6 +241,10 @@ class Go2Evaluator(TaskEvaluator):
             mean_yaw_error_rad_s=self._yaw_err_sum / denom,
             mean_body_height_m=self._height_sum / denom,
             base_contact_rate=self._base_contact_episodes / episodes if self._completed else 0.0,
+            tiles_completed=self._tiles_completed,
+            timeouts=self._timeouts,
+            other_terminations=self._completed - self._base_contact_episodes - self._tiles_completed - self._timeouts,
+            survival_rate=float((~self._failed_slots).float().mean()) if self._failed_slots is not None else 0.0,
         )
 
 
@@ -229,6 +255,8 @@ def format_go2_evaluation(result: Any) -> str:
         f"episodes={typed.completed_episodes} episode_length={typed.mean_episode_length:.3f} "
         f"xy_err_mps={typed.mean_planar_error_mps:.4f} yaw_err_rad_s={typed.mean_yaw_error_rad_s:.4f} "
         f"body_height_m={typed.mean_body_height_m:.4f} base_contact_rate={typed.base_contact_rate:.4f} "
+        f"tiles_completed={typed.tiles_completed} timeouts={typed.timeouts} "
+        f"other_terminations={typed.other_terminations} survival_rate={typed.survival_rate:.4f} "
         f"mean_reward={typed.mean_reward:.6f} shutdown=PASS"
     )
 

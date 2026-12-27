@@ -179,6 +179,7 @@ void UUERLPhysicalControlComponent::Activate(bool bReset)
 		return;
 	}
 
+	Host->BindFixedControl(*this, [this] { return BuildRuntimeSettings(); });
 	Super::Activate(bReset);
 	SetActiveFlag(true);
 }

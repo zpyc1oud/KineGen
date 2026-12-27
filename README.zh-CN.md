@@ -147,9 +147,24 @@ uv run kinegen export --run $run --output "$run/phantomx.onnx"
 
 1. 按[蓝图接入](#blueprint)导入模型并绑定到机器人 Pawn。
 2. 把这个 Pawn 放入测试关卡，确认输入或 AI 控制器已接好。
-3. 在 **Project Settings > Engine > Physics** 中关闭 **Tick Physics Async**，开启 **Substepping**，PhantomX 的 **Max Substep Delta Time** 设为 `0.005` 秒或更小。
+3. 在 **Project Settings > Engine > Physics** 中关闭 **Tick Physics Async**，开启 **Substepping**，将 **Max Substep Delta Time** 设为模型的训练步长。Go2 和 G1 都是 `0.005` 秒。
 4. 在编辑器控制台运行 `UERL.CheckProject` 确认项目物理设置。
 5. 在 **Play In Editor** 中测试，将测试关卡设为 **Game Default Map**，打包 Win64，并在打包版本中重复相同的玩家操作。
+
+UERLHost 已在 `Config/DefaultEngine.ini` 中启用固定物理步长。其他项目如需启用，请关闭物理预测并添加以下配置。
+
+```ini
+[KineGen]
+bUseFixedPhysicsStep=True
+```
+
+当 **Max Substep Delta Time** 与 ONNX 中的 `physics_dt` 相同时，策略运行期间整个世界都按训练步长推进。两者不同时保留 UE 原有的子步设置。不足一步的时间留到下一帧，卡顿时超出 **Max Substeps** 的整步会丢弃。
+
+同时启用此选项和物理子步后，同一个世界中运行的策略和热切换的行为都必须使用相同的 `physics_dt`，即使项目使用更小的子步也一样。要更改步长，请先停止该世界的所有策略，再用新模型启动。
+
+当训练配置固定了每次策略更新的物理步数时，KineGen 会按这个间隔读取最新物理状态并应用新动作。Go2 和 G1 每 4 个 5 毫秒物理步更新一次，按仿真时间计算为 50 Hz。60 FPS 下每三帧仍分别推进 3、3、4 步。第二帧的第一步刚好完成一个控制周期，接下来两步就会使用新动作。
+
+同一游戏帧内可能多次触发物理场景回调。若同一世界里还有施加外力或驱动运动学刚体的对象，请一并验证。训练时使用可变步数范围的模型保留原有的按帧调度方式。
 
 <details>
 <summary>部署到其他 UE 5.8 项目</summary>

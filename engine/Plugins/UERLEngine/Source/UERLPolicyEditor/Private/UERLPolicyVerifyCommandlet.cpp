@@ -1,6 +1,9 @@
 #include "UERLPolicyVerifyCommandlet.h"
 
+#include "AssetCompilingManager.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -18,11 +21,17 @@ namespace
 bool WriteBehaviorReportJson(
 	const FString& OutputPath,
 	const FString& PolicyPath,
+	const FUERLVerificationTerrain* Terrain,
 	const bool bPassed,
 	const FUERLBehaviorVerificationReport& Report)
 {
 	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetStringField(TEXT("policy"), PolicyPath);
+	if (Terrain)
+	{
+		Root->SetStringField(TEXT("map"), Terrain->World.GetOutermost()->GetName());
+		Root->SetStringField(TEXT("ground_cm"), Terrain->GroundCm.ToString());
+	}
 	Root->SetBoolField(TEXT("passed"), bPassed);
 	Root->SetStringField(TEXT("status"), FUERLBehaviorVerificationReport::StatusToString(Report.Status));
 	Root->SetStringField(TEXT("physics_tier"), FUERLPhysicsGateReport::TierToString(Report.PhysicsTier));
@@ -47,6 +56,9 @@ bool WriteBehaviorReportJson(
 		PhaseObj->SetNumberField(TEXT("target_forward_cm_per_sec"), Phase.TargetForwardCmPerSec);
 		PhaseObj->SetNumberField(TEXT("target_yaw_rate_deg_per_sec"), Phase.TargetYawRateDegPerSec);
 		PhaseObj->SetNumberField(TEXT("mean_forward_speed_cm_per_sec"), Phase.MeanForwardSpeedCmPerSec);
+		PhaseObj->SetNumberField(TEXT("forward_displacement_cm"), Phase.ForwardDisplacementCm);
+		PhaseObj->SetNumberField(TEXT("yaw_delta_deg"), Phase.CumulativeYawDeltaDeg);
+		PhaseObj->SetNumberField(TEXT("final_speed_cm_per_sec"), Phase.FinalHorizontalSpeedCmPerSec);
 		PhaseObj->SetNumberField(TEXT("max_tilt_deg"), Phase.MaxTiltDeg);
 		PhaseObj->SetNumberField(TEXT("contact_step_ratio"), Phase.ContactStepRatio);
 		PhaseObj->SetStringField(TEXT("summary"), Phase.Summary);
@@ -77,7 +89,7 @@ UUERLPolicyVerifyCommandlet::UUERLPolicyVerifyCommandlet(const FObjectInitialize
 	: Super(ObjectInitializer)
 {
 	HelpDescription = TEXT("Verify physical standing, locomotion, turning, and stopping behavior of a UUERLPolicyAsset.");
-	HelpUsage = TEXT("-asset=/Game/Policies/MyPolicy [-strict] [-json=/Path/To/behavior_report.json]");
+	HelpUsage = TEXT("-asset=/Game/Policies/MyPolicy [-map=/Game/Path/Map -ground=X,Y,Z] [-strict] [-json=/Path/To/behavior_report.json]");
 	IsClient = false;
 	IsServer = false;
 	IsEditor = true;
@@ -121,13 +133,50 @@ int32 UUERLPolicyVerifyCommandlet::Main(const FString& Params)
 	}
 
 	const bool bStrictPhysics = Switches.Contains(TEXT("strict"));
+	TOptional<FUERLVerificationTerrain> Terrain;
+	if (ParamValues.Contains(TEXT("map")) || ParamValues.Contains(TEXT("ground")))
+	{
+		const FString Map = ParamValues.FindRef(TEXT("map"));
+		TArray<FString> Values;
+		ParamValues.FindRef(TEXT("ground")).ParseIntoArray(Values, TEXT(","), false);
+		FVector Ground;
+		if (!FPackageName::IsValidLongPackageName(Map) || Values.Num() != 3
+			|| !LexTryParseString(Ground.X, *Values[0]) || !LexTryParseString(Ground.Y, *Values[1])
+			|| !LexTryParseString(Ground.Z, *Values[2]) || Ground.ContainsNaN())
+		{
+			UE_LOG(LogUERLPolicyVerifyCommandlet, Error, TEXT("Specify -map=/Game/Path/Map and -ground=X,Y,Z in cm."));
+			return 1;
+		}
+		const FString Path = Map + TEXT(".") + FPackageName::GetShortName(Map);
+		UWorld* World = LoadObject<UWorld>(nullptr, *Path);
+		if (!World || World->IsInitialized() || World->GetWorldPartition() || !World->GetStreamingLevels().IsEmpty())
+		{
+			UE_LOG(LogUERLPolicyVerifyCommandlet, Error, TEXT("Expected a standalone, non-streaming map: %s"), *Map);
+			return 1;
+		}
+		World->WorldType = EWorldType::EditorPreview;
+		GEngine->CreateNewWorldContext(World->WorldType).SetCurrentWorld(World);
+		World->InitWorld(UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+			.CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(true));
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		World->InitializeActorsForPlay(FURL());
+		World->EnsureCollisionTreeIsBuilt();
+		Terrain.Emplace(FUERLVerificationTerrain{*World, Ground});
+	}
+	const FUERLVerificationTerrain* Scenario = Terrain.IsSet() ? &Terrain.GetValue() : nullptr;
 	FUERLBehaviorVerificationReport Report;
-	const bool bPassed = UERLPolicyBehaviorVerifier::RunSynchronous(*PolicyAsset, Report, bStrictPhysics);
+	const bool bPassed = UERLPolicyBehaviorVerifier::RunSynchronous(*PolicyAsset, Report, bStrictPhysics, Scenario);
+	if (Scenario)
+	{
+		Scenario->World.CleanupWorld();
+		GEngine->DestroyWorldContext(&Scenario->World);
+		Scenario->World.ReleasePhysicsScene();
+	}
 
 	const FString JsonOutputPath = ParamValues.FindRef(TEXT("json"));
 	if (!JsonOutputPath.IsEmpty())
 	{
-		if (!WriteBehaviorReportJson(JsonOutputPath, PolicyAsset->GetPathName(), bPassed, Report))
+		if (!WriteBehaviorReportJson(JsonOutputPath, PolicyAsset->GetPathName(), Scenario, bPassed, Report))
 		{
 			UE_LOG(LogUERLPolicyVerifyCommandlet, Error, TEXT("Failed to write JSON behavior report to '%s'"), *JsonOutputPath);
 			return 1;

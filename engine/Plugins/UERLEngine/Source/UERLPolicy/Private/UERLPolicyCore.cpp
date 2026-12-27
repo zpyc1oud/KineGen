@@ -319,6 +319,7 @@ void FUERLScalarBlendRamp::SyncExternalProperty(float PropertyValue, float MinVa
 	const float Clamped = FMath::Clamp(PropertyValue, MinValue, MaxValue);
 	if (Clamped == LastSyncedProperty || Clamped == CurrentValue)
 	{
+		LastSyncedProperty = Clamped;
 		return;
 	}
 	Reset(Clamped);

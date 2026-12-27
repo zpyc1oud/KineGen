@@ -210,6 +210,35 @@ foreach ($group in $automationGroups) {
   if ($LASTEXITCODE -ne 0) { throw "UE Automation failed: $group" }
 }
 ```
+
+#### Verify a Rough policy on a baked map
+
+Import the ONNX file and set its Target Mesh. Use the imported asset path below.
+Set `-ground` to the world coordinates of the floor in centimeters. The verifier adds
+the robot's spawn clearance. The example uses row 0, column 13 of `L_Go2Rough.atlas`.
+
+```powershell
+& "$env:UE_ROOT/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" `
+  (Resolve-Path engine/UERLHost.uproject).Path -run=UERLPolicyVerify `
+  -asset=/Game/Policies/Go2Rough -map=/Game/Go2Rough/L_Go2Rough `
+  "-ground=-3600,-2800,6" -strict "-json=$PWD/.scratch/go2-behavior.json" `
+  -unattended -nullrhi -nosound
+if ($LASTEXITCODE -ne 0) { throw "Policy verification failed" }
+```
+
+Supply both `-map` and `-ground` for a standalone, non-streaming map.
+Omit both for a flat preview with no baked height field. Check the JSON report
+for control steps and the Stand, Forward, Turn and Stop results.
+Run a separate cooked smoke test to verify a packaged game.
+
+Go2 evaluation counts completed tiles, timeouts and other terminations separately.
+`survival_rate` is the fraction of slots with no failure during the evaluation.
+Finishing a tile or reaching the time limit preserves survival. Base contact and
+slot faults count as failures. Tracking averages exclude faulted slots. If every
+slot faults throughout the run, evaluation fails for lack of measurements.
+Check planar tracking error as well, since a stationary robot can survive the
+entire evaluation.
+
 <a id="test-suites-engine-behavior-covered"></a>
 ### Engine behavior covered
 

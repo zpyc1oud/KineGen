@@ -10,6 +10,8 @@
 #include "UERLRobotTypes.h"
 
 class AActor;
+class UActorComponent;
+struct FUERLFixedControl;
 class USkeletalMeshComponent;
 class UWorld;
 
@@ -56,6 +58,7 @@ public:
 		FString& OutError);
 
 	void Stop();
+	void BindFixedControl(UActorComponent& Component, TFunction<FUERLPolicyRuntimeSettings()> ReadSettings);
 	void ShutdownWithoutCallbacks();
 
 	void FailActivation(const FString& Error, const FUERLPolicyRuntimeCallbacks& InCallbacks);
@@ -75,7 +78,8 @@ public:
 		AActor& Owner,
 		float DeltaTime,
 		bool bIsBootstrapTick,
-		const FUERLPolicyRuntimeSettings& Settings);
+		const FUERLPolicyRuntimeSettings& Settings,
+		bool bIntermediate = false);
 
 	void SetActionBlendWeight(float Weight, float BlendDurationSeconds);
 	void SetActuatorStrengthScale(float Scale, float BlendDurationSeconds);
@@ -131,6 +135,10 @@ private:
 	void SyncStrengthScaleToController();
 	void RefreshRuntimeState();
 	FUERLPolicyController Controller;
+	TSharedPtr<FUERLFixedPhysicsTick> FixedPhysicsTick;
+	TSharedPtr<FUERLFixedControl> FixedControl;
+	float IntermediateSeconds = 0.0f;
+	uint64 IntermediateFrame = MAX_uint64;
 	FUERLPolicyRuntimeCallbacks Callbacks;
 	TWeakObjectPtr<UUERLPolicyAsset> ActiveAsset;
 	FUERLPolicyArtifactTiming CachedTiming;
