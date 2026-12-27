@@ -11,6 +11,7 @@ namespace Chaos
 {
 	class FJointConstraintPhysicsProxy;
 	class FPBDJointConstraintHandle;
+	class FPBDJointSettings;
 }
 
 namespace UERLChaosMath
@@ -40,6 +41,8 @@ namespace UERLChaosMath
 		FSimDriveAxis Axes[3];
 		bool bHasTwist = false;
 		bool bHasSwing = false;
+
+		bool SupportsSwingDrive(const FConstraintInstance& Constraint) const;
 	};
 
 	struct FSimEffortActuator
@@ -61,6 +64,7 @@ namespace UERLChaosMath
 	bool IsDynamicBody(const Chaos::FRigidBodyHandle_Internal& Body);
 	bool IsContactStateAccepted(EUERLCollisionIsolationMode Mode, Chaos::EObjectStateType OtherState);
 
+	void ConfigureDriveSettings(Chaos::FPBDJointSettings& Settings, const FSimDriveActuator& Drive, float TorqueScale);
 	void ApplyDriveParamsPT(
 		Chaos::FPBDJointConstraintHandle& HandlePT,
 		const FSimDriveActuator& Drive,

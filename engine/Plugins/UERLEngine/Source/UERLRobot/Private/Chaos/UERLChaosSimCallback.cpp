@@ -742,6 +742,18 @@ namespace
 			Effort.Law.EffortLimit = EffLimit;
 			Effort.FlatTargetIndex = FlatTargetIndex;
 		}
+		for (const auto& Entry : DriveIndexByProxy)
+		{
+			const FSimDriveActuator& Drive = OutDrives[Entry.Value];
+			const int32 JointIdx = Drive.Axes[0].FlatJointIndex - SlotIdx * Model.JointsPerSlot;
+			if (!Drive.SupportsSwingDrive(*Slot.Constraints[JointIdx]))
+			{
+				OutError = FString::Printf(
+					TEXT("Chaos constraint '%s' on Slot %d requires position drives on both unlocked swing axes with equal stiffness and damping"),
+					*Model.Topology.Joints[JointIdx].GetConstraintName().ToString(), SlotIdx);
+				return false;
+			}
+		}
 		return true;
 	}
 
