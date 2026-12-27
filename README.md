@@ -146,9 +146,24 @@ uv run kinegen export --run $run --output "$run/phantomx.onnx"
 
 1. Follow [Blueprint setup](#blueprint) to import the model and bind it to the robot Pawn.
 2. Place the Pawn in your test level and connect player input or an AI controller.
-3. In **Project Settings > Engine > Physics**, turn off **Tick Physics Async**, turn on **Substepping**, and set **Max Substep Delta Time** to `0.005` seconds or lower for PhantomX.
+3. In **Project Settings > Engine > Physics**, turn off **Tick Physics Async**, turn on **Substepping**, and set **Max Substep Delta Time** to the model's training step (`0.005` seconds for Go2 and G1).
 4. Run `UERL.CheckProject` in the Editor console to confirm the project physics settings.
 5. Test in **Play In Editor**, set the test level as **Game Default Map**, package for Win64, and repeat the same player input in the packaged build.
+
+UERLHost enables fixed physics steps in `Config/DefaultEngine.ini`. To opt in from another project, add the same setting and disable physics prediction.
+
+```ini
+[KineGen]
+bUseFixedPhysicsStep=True
+```
+
+When **Max Substep Delta Time** matches the ONNX `physics_dt`, the whole world advances in training steps while the policy is active. Other settings retain UE's normal substepping. Fractional time carries over to the next frame. A hitch can discard steps beyond **Max Substeps**.
+
+With this option and substepping enabled, all active policies and hot-swapped behaviors in one world must share the same `physics_dt`, even when the project uses finer substeps. To change it, stop the policies first and restart them with the new model.
+
+For a fixed decimation, KineGen reads the completed physics state and applies a new action at each training control interval. Go2 and G1 update every four 5 ms steps (50 Hz in simulation time). At 60 FPS the world still advances 3, 3, then 4 steps. On the second frame the first step completes the control interval, and the next two steps use the new action.
+
+This can run physics scene callbacks more than once per game frame. Test other actors that apply forces or move kinematic bodies in the same world. Models with a range of decimations retain their existing frame-based scheduling.
 
 <details>
 <summary>Deploy to a different UE 5.8 project</summary>

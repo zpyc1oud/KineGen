@@ -87,6 +87,16 @@ bool FUERLSharedWorldCollisionPlanTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("shared-world Robot preserves same-Robot body response"),
 		Robot->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Block);
 
+	const auto Bucket = Plan.Profile(7).WithSharedRobotChannel(ECC_GameTraceChannel1);
+	Bucket.ApplyRobot(*Robot);
+	TestEqual(TEXT("bucket preserves the unique group"), Bucket.CollisionGroup(), Plan.Profile(7).CollisionGroup());
+	TestEqual(TEXT("bucket assigns object type"), Robot->GetCollisionObjectType(), ECC_GameTraceChannel1);
+	TestEqual(TEXT("bucket blocks itself"), Robot->GetCollisionResponseToChannel(ECC_GameTraceChannel1), ECR_Block);
+	TestEqual(TEXT("bucket ignores other buckets"), Robot->GetCollisionResponseToChannel(ECC_GameTraceChannel2), ECR_Ignore);
+	TestEqual(TEXT("bucket blocks shared terrain"), Robot->GetCollisionResponseToChannel(ECC_WorldStatic), ECR_Block);
+	Plan.Profile(7).ApplyRobot(*Robot);
+	TestEqual(TEXT("original profile stays intact"), Robot->GetCollisionObjectType(), ECC_PhysicsBody);
+
 	TUniquePtr<FPreviewScene> Scene = MakeUnique<FPreviewScene>(
 		FPreviewScene::ConstructionValues()
 			.SetCreateDefaultLighting(false)

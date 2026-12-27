@@ -1,4 +1,5 @@
 #include "UERLEnvironmentPool.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UERLPhysicsSnapshot.h"
 #include <limits>
 
@@ -566,6 +567,7 @@ bool FUERLEnvironmentPool::CollectState(
 		{
 			return false;
 		}
+		TRACE_CPUPROFILER_EVENT_SCOPE(UERL_HostInputs_PublishBatch);
 		for (int32 SlotId : SlotIds)
 		{
 			TArray<float> Values;

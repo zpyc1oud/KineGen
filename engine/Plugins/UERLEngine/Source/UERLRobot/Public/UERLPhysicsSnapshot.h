@@ -7,6 +7,14 @@ class AActor;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UWorld;
+struct FUERLFixedPhysicsTick;
+
+// Hold one reference per active policy. A project without fixed stepping returns an empty handle.
+UERLROBOT_API bool AcquireUERLFixedPhysicsTick(
+	UWorld& World,
+	double PhysicsDt,
+	TSharedPtr<FUERLFixedPhysicsTick>& OutTick,
+	FString& OutError);
 
 struct UERLROBOT_API FUERLSimulatedBodyMassSnapshot
 {

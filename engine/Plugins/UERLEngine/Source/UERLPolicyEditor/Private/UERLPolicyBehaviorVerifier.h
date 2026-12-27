@@ -13,6 +13,12 @@ class UUERLPhysicalControlComponent;
 class UUERLPolicyAsset;
 class UWorld;
 
+struct FUERLVerificationTerrain
+{
+	UWorld& World;
+	FVector GroundCm;
+};
+
 enum class EUERLBehaviorVerificationStatus : uint8
 {
 	NotVerified,
@@ -96,7 +102,8 @@ public:
 		UWorld* ExternalWorld,
 		bool bStrictPhysics,
 		int32 SinglePhaseIndex,
-		FString& OutError);
+		FString& OutError,
+		TOptional<FVector> InGroundCm = {});
 
 	bool Restart(int32 SinglePhaseIndex, FString& OutError);
 	void Shutdown();
@@ -147,6 +154,7 @@ private:
 	TWeakObjectPtr<UUERLPolicyAsset> Asset;
 	TUniquePtr<FPreviewScene> OwnedPreviewScene;
 	TWeakObjectPtr<UWorld> TargetWorld;
+	TOptional<FVector> GroundCm;
 	bool bOwnsWorld = false;
 	bool bStrictPhysicsCheck = false;
 	bool bInitialized = false;
@@ -188,5 +196,6 @@ namespace UERLPolicyBehaviorVerifier
 	bool RunSynchronous(
 		UUERLPolicyAsset& Asset,
 		FUERLBehaviorVerificationReport& OutReport,
-		bool bStrictPhysics = false);
+		bool bStrictPhysics = false,
+		const FUERLVerificationTerrain* Terrain = nullptr);
 }

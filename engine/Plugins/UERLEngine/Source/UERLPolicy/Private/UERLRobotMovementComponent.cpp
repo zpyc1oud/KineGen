@@ -246,6 +246,7 @@ void UUERLRobotMovementComponent::Activate(bool bReset)
 		SetUpdatedComponent(TargetMesh);
 	}
 	ControlledMesh = TargetMesh;
+	MoveInputFrame = MAX_uint64;
 	SmoothedCommandUE = FUERLLocomotionCommandUE();
 	PendingDirectMoveVelocity = FVector::ZeroVector;
 	bHasPendingDirectMove = false;
@@ -267,6 +268,7 @@ void UUERLRobotMovementComponent::Activate(bool bReset)
 			*DefaultBehavior->GetName());
 	}
 
+	Host->BindFixedControl(*this, [this] { return BuildRuntimeSettings(); });
 	Super::Activate(bReset);
 	SetActiveFlag(true);
 }
@@ -439,19 +441,17 @@ void UUERLRobotMovementComponent::UpdateLocomotionCommandForStep(float StepDelta
 	else
 	{
 		BridgeInput.RotationMode = RotationMode;
-		const FVector ConsumedInput = ConsumeInputVector();
-		if (bHasPendingDirectMove)
+		if (MoveInputFrame != GFrameCounter || bHasPendingDirectMove || !GetPendingInputVector().IsNearlyZero())
 		{
-			BridgeInput.DesiredWorldMove = PendingDirectMoveVelocity;
-			BridgeInput.bIsVelocityCmPerSec = true;
+			MoveInputFrame = GFrameCounter;
+			const FVector ConsumedInput = ConsumeInputVector();
+			FrameMoveInput = bHasPendingDirectMove ? PendingDirectMoveVelocity : ConsumedInput;
+			bFrameDirectMove = bHasPendingDirectMove;
 			bHasPendingDirectMove = false;
 			PendingDirectMoveVelocity = FVector::ZeroVector;
 		}
-		else
-		{
-			BridgeInput.DesiredWorldMove = ConsumedInput;
-			BridgeInput.bIsVelocityCmPerSec = false;
-		}
+		BridgeInput.DesiredWorldMove = FrameMoveInput;
+		BridgeInput.bIsVelocityCmPerSec = bFrameDirectMove;
 		if (const USceneComponent* Updated = UpdatedComponent)
 		{
 			BridgeInput.RobotYawDegrees = Updated->GetComponentRotation().Yaw;
@@ -563,6 +563,7 @@ void UUERLRobotMovementComponent::RequestDirectMove(const FVector& MoveVelocity,
 void UUERLRobotMovementComponent::StopActiveMovement()
 {
 	Super::StopActiveMovement();
+	MoveInputFrame = MAX_uint64;
 	ConsumeInputVector();
 	PendingDirectMoveVelocity = FVector::ZeroVector;
 	bHasPendingDirectMove = false;
@@ -618,6 +619,7 @@ bool UUERLRobotMovementComponent::ResetPose()
 	{
 		return false;
 	}
+	MoveInputFrame = MAX_uint64;
 	SmoothedCommandUE = FUERLLocomotionCommandUE();
 	PendingDirectMoveVelocity = FVector::ZeroVector;
 	bHasPendingDirectMove = false;
@@ -631,6 +633,7 @@ bool UUERLRobotMovementComponent::SoftReset()
 	{
 		return false;
 	}
+	MoveInputFrame = MAX_uint64;
 	SmoothedCommandUE = FUERLLocomotionCommandUE();
 	FString Error;
 	return Host->SoftReset(Error);

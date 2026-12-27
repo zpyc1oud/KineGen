@@ -1,4 +1,5 @@
 #include "Chaos/UERLGroundQuery.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Chaos/UERLChaosSlotRegistry.h"
 #include "UERLPhysicsTypes.h"
@@ -493,6 +494,7 @@ bool ExecuteChaosTerrainQuery(
 	FUERLTerrainQueryBatchResult& OutResult,
 	FString& OutError)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UERL_Terrain_QueryBatch);
 	if (!ValidateTerrainQueryRequest(Registry, Request, OutError))
 	{
 		return false;
@@ -549,6 +551,7 @@ bool ExecuteChaosTerrainQuery(
 
 	if (!PreparedSpans.IsEmpty())
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UERL_Terrain_PreparedRays);
 		FPhysicsCommand::ExecuteRead(Scene, [&]()
 		{
 			struct FPreparedGroup

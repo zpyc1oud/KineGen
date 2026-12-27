@@ -16,10 +16,12 @@
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "PreviewScene.h"
 #include "UERLInputProvider.h"
+#include "UERLPhysicsSnapshot.h"
 #include "UERLPolicyAsset.h"
 #include "UERLPolicyRuntimeHost.h"
 #include "UERLRobotMovementComponent.h"
 #include "UERLRobotPawn.h"
+#include "UERLStaticHeightField.h"
 #if WITH_EDITOR
 #include "StaticMeshCompiler.h"
 #endif
@@ -668,6 +670,218 @@ bool FUERLRobotMovementSwitchInOverrunTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("replacement remains active"), Host.GetActiveAsset(), Next);
 	Host.Stop();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FUERLRobotMovementFixedPhysicsStepTest,
+	"UERL.Integration.Policy.RobotMovement.FixedPhysicsStep",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUERLRobotMovementFixedPhysicsStepTest::RunTest(const FString& Parameters)
+{
+	using namespace UERLRobotMovementTestsPrivate;
+	FSyncPhysicsGuard PhysicsGuard;
+	UUERLPolicyAsset* Asset = LoadPhantomXPolicyAsset(*this);
+	if (!Asset)
+	{
+		return false;
+	}
+	const float PhysicsDt = Asset->Overview.TrainingPhysicsStepMs / 1000.0f;
+	FPreviewScene Scene(FPreviewScene::ConstructionValues()
+		.SetCreateDefaultLighting(false).SetCreatePhysicsScene(true).ShouldSimulatePhysics(true));
+	UWorld* World = Scene.GetWorld();
+	if (!TestNotNull(TEXT("physics world created"), World)
+		|| !TestNotNull(TEXT("ground created"), SpawnGroundBox(*World)))
+	{
+		return false;
+	}
+	AUERLRobotPawn* Pawn = World->SpawnActor<AUERLRobotPawn>(
+		AUERLRobotPawn::StaticClass(), FVector(0.0, 0.0, -7.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("spawned robot"), Pawn))
+	{
+		return false;
+	}
+	Pawn->RobotMesh->SetSkeletalMesh(Asset->TargetMesh);
+	Pawn->RobotMovement->DefaultBehavior = Asset;
+	Pawn->RobotMovement->Activate(false);
+	if (!TestTrue(TEXT("policy activated"), Pawn->RobotMovement->IsActive()))
+	{
+		return false;
+	}
+
+	FUERLSolverClockSnapshot Clock;
+	FString Error;
+	if (!ReadUERLSolverClock(*World, Clock, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	struct FFrame
+	{
+		float Seconds;
+		int32 Steps;
+	};
+	TArray<FFrame> Frames = {
+		{ PhysicsDt / 2, 0 }, { PhysicsDt / 2, 1 },
+		{ 0.010000001639127731f, 2 }, // 0x3c23d70c from the packaged game
+		{ 1.0f / 60.0f, 3 }, { 1.0f / 60.0f, 3 }, { 1.0f / 60.0f, 4 },
+	};
+	constexpr float Packaged60Hz = 0.01666666567325592f;
+	for (int32 Cycle = 0; Cycle < 6; ++Cycle)
+	{
+		Frames.Append({ { Packaged60Hz, 3 }, { Packaged60Hz, 3 }, { Packaged60Hz, 4 } });
+	}
+	Frames.Append({ { PhysicsDt / 2, 0 }, { PhysicsDt / 2, 1 } });
+	for (const FFrame& Frame : Frames)
+	{
+		const FUERLSolverClockSnapshot Before = Clock;
+		TickWorld(World, Frame.Seconds);
+		if (!ReadUERLSolverClock(*World, Clock, Error))
+		{
+			AddError(Error);
+			return false;
+		}
+		TestEqual(TEXT("elapsed solver time follows whole training steps"),
+			Clock.SolverTime - Before.SolverTime, Frame.Steps * static_cast<double>(PhysicsDt), 1.e-8);
+		TestEqual(TEXT("only dispatch completed solver steps"), Clock.Frame - Before.Frame, Frame.Steps);
+		if (Frame.Steps > 0)
+		{
+			TestEqual(TEXT("solver step matches the ONNX training step"), static_cast<float>(Clock.LastDt), PhysicsDt, 0.0f);
+		}
+	}
+	TestEqual(TEXT("policy remains active"), Pawn->RobotMovement->GetRobotState(), EUERLRobotState::Active);
+	TSharedPtr<FUERLFixedPhysicsTick> SecondPolicy;
+	TestFalse(TEXT("conflicting world step rejected"),
+		AcquireUERLFixedPhysicsTick(*World, PhysicsDt * 2, SecondPolicy, Error));
+	TestTrue(TEXT("another policy shares this world's clock"),
+		AcquireUERLFixedPhysicsTick(*World, PhysicsDt, SecondPolicy, Error) && SecondPolicy.IsValid());
+	Pawn->RobotMovement->Deactivate();
+	const double BeforeRelease = Clock.SolverTime;
+	TickWorld(World, PhysicsDt / 2);
+	if (!ReadUERLSolverClock(*World, Clock, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	TestEqual(TEXT("second policy retains whole-step timing"), Clock.SolverTime, BeforeRelease, 1.e-8);
+	SecondPolicy.Reset();
+	TickWorld(World, PhysicsDt / 2);
+	if (!ReadUERLSolverClock(*World, Clock, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	TestEqual(TEXT("last release restores normal world timing"),
+		Clock.SolverTime - BeforeRelease, static_cast<double>(PhysicsDt / 2), 1.e-8);
+	TestTrue(TEXT("a smaller project step remains supported"),
+		AcquireUERLFixedPhysicsTick(*World, PhysicsDt * 2, SecondPolicy, Error));
+	TickWorld(World, PhysicsDt / 2);
+	if (!ReadUERLSolverClock(*World, Clock, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	TestEqual(TEXT("a finer project clock is not overridden"),
+		Clock.SolverTime - BeforeRelease, static_cast<double>(PhysicsDt), 1.e-8);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FUERLRobotMovementFixedControlStepTest,
+	"UERL.Integration.Policy.RobotMovement.FixedControlStep",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUERLRobotMovementFixedControlStepTest::RunTest(const FString& Parameters)
+{
+	using namespace UERLRobotMovementTestsPrivate;
+	FSyncPhysicsGuard PhysicsGuard;
+	const FString Model = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../models/Go2-Rough.onnx"));
+	TArray<uint8> Bytes;
+	FString Error;
+	UUERLPolicyAsset* Asset = NewObject<UUERLPolicyAsset>(GetTransientPackage());
+	if (!FFileHelper::LoadFileToArray(Bytes, *Model) || !Asset->SetImportedBytes(Bytes, Error))
+	{
+		AddError(FString::Printf(TEXT("Cannot load %s: %s"), *Model, *Error));
+		return false;
+	}
+	Asset->TargetMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Robots/Go2/SK_Go2.SK_Go2"));
+	FPreviewScene Scene(FPreviewScene::ConstructionValues()
+		.SetCreateDefaultLighting(false).SetCreatePhysicsScene(true).ShouldSimulatePhysics(true));
+	UWorld* World = Scene.GetWorld();
+	if (!TestNotNull(TEXT("Go2 mesh"), Asset->TargetMesh.Get()) || !TestNotNull(TEXT("physics world"), World))
+	{
+		return false;
+	}
+	AStaticMeshActor* Ground = SpawnGroundBox(*World, FVector(0, 0, -25));
+	auto* Baker = World->SpawnActor<AUERLHeightFieldBaker>(
+		AUERLHeightFieldBaker::StaticClass(), FVector(-200, -200, 0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("ground"), Ground) || !TestNotNull(TEXT("flat height field"), Baker))
+	{
+		return false;
+	}
+	Baker->BakedGroundSources = { Ground };
+	Baker->HeightField = NewObject<UUERLStaticHeightField>(Baker);
+	auto& Grid = Baker->HeightField->Grid;
+	Grid.OriginCm = Baker->GetActorLocation();
+	Grid.Cells = FIntPoint(4, 4);
+	Grid.CellSizeCm = 100;
+	Grid.HeightsCm.SetNumZeroed(16);
+	Grid.ValidBits = { 0xff, 0xff };
+	Grid.Sources.Add(Ground->GetPathName());
+
+	auto* Pawn = World->SpawnActor<AUERLRobotPawn>(
+		AUERLRobotPawn::StaticClass(), FVector(0, 0, 40), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Go2 pawn"), Pawn))
+	{
+		return false;
+	}
+	Pawn->RobotMesh->SetSkeletalMesh(Asset->TargetMesh);
+	Pawn->RobotMovement->DefaultBehavior = Asset;
+	Pawn->RobotMovement->BlendInTime = 0.2f;
+	Pawn->RobotMovement->Activate(false);
+	if (!TestTrue(TEXT("Go2 policy active"), Pawn->RobotMovement->IsActive()))
+	{
+		return false;
+	}
+	auto& Controller = Pawn->RobotMovement->GetPolicyController();
+	TestEqual(TEXT("fixed four-step minimum"), Controller.ActiveTiming().DecimationMin, 4);
+	TestEqual(TEXT("fixed four-step maximum"), Controller.ActiveTiming().DecimationMax, 4);
+	FUERLSolverClockSnapshot Start;
+	if (!ReadUERLSolverClock(*World, Start, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	int32 Applied = 0;
+	Controller.SetTraceStepCallback([&](const FUERLPolicyStepTrace& Trace)
+	{
+		FUERLSolverClockSnapshot Now;
+		if (!ReadUERLSolverClock(*World, Now, Error))
+		{
+			AddError(Error);
+			return;
+		}
+		TestEqual(TEXT("only the initial action is bootstrapped"), Trace.bBootstrap, Applied == 0);
+		TestEqual(TEXT("solver frame at action application"), Now.Frame - Start.Frame, Applied * 4);
+		TestEqual(TEXT("solver time at action application"), Now.SolverTime - Start.SolverTime, Applied * 0.020, 1.e-7);
+		++Applied;
+	});
+	for (int32 Frame = 0; Frame < 6; ++Frame)
+	{
+		TickWorld(World, 1.0f / 60.0f);
+	}
+	TestEqual(TEXT("bootstrap and five updates in 100 ms at 60 Hz"), Applied, 6);
+	TestEqual(TEXT("action blend reaches halfway after 100 ms"), Pawn->RobotMovement->ActionBlendWeight, 0.5f, 1.e-5f);
+	for (int32 Frame = 0; Frame < 3; ++Frame)
+	{
+		TickWorld(World, 1.0f / 30.0f);
+	}
+	TestEqual(TEXT("five more updates in 100 ms at 30 Hz"), Applied, 11);
+	TestEqual(TEXT("action blend completes after 200 ms"), Pawn->RobotMovement->ActionBlendWeight, 1.0f, 1.e-5f);
+	Controller.SetTraceStepCallback({});
+	TestEqual(TEXT("Go2 remains active"), Pawn->RobotMovement->GetRobotState(), EUERLRobotState::Active);
+	Pawn->RobotMovement->Deactivate();
 	return true;
 }
 

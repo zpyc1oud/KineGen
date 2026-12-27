@@ -1,7 +1,8 @@
 #include "UERLHeightFieldInput.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "UERLGroundInputParameters.h"
-#include "UERLStaticHeightField.h"
+#include "UERLHeightFieldSampling.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -17,11 +18,7 @@ namespace UERLHeightFieldPrivate
 			return false;
 		}
 		const FUERLBakedHeightGrid& Grid = Baker.HeightField->Grid;
-		const int64 Count = int64(Grid.Cells.X) * Grid.Cells.Y;
-		if (Grid.Cells.X <= 0 || Grid.Cells.Y <= 0 || Count != Grid.HeightsCm.Num()
-			|| (Count + 7) / 8 != Grid.ValidBits.Num() || !(Grid.CellSizeCm > 0.0)
-			|| !FMath::IsFinite(Grid.CellSizeCm) || Grid.OriginCm.ContainsNaN()
-			|| !Grid.OriginCm.Equals(Baker.GetActorLocation())
+		if (!HasValidLayout(Grid) || !Grid.OriginCm.Equals(Baker.GetActorLocation())
 			|| !Baker.GetActorQuat().Equals(FQuat::Identity) || !Baker.GetActorScale3D().Equals(FVector::OneVector)
 			|| Grid.Sources.Num() != Baker.BakedGroundSources.Num())
 		{
@@ -113,6 +110,7 @@ namespace UERLHeightFieldPrivate
 
 		bool Sample(int32 SlotId, const FUERLInputSampleStamp&, TArrayView<float> Values, FString& OutError) override
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(UERL_HeightField_Sample);
 			FSlot* Slot = Slots.Find(SlotId);
 			if (!Slot || !Slot->World.IsValid() || Values.Num() != Parameters.Offsets.Num())
 			{
@@ -163,6 +161,8 @@ namespace UERLHeightFieldPrivate
 					OutError = TEXT("height field ground source expired"); return false;
 				}
 			}
+			const bool bValidLayout = HasValidLayout(*Grid);
+			const bool bOutputHeight = Parameters.Output == TEXT("height");
 			const FQuat Rotation = Parameters.Alignment == TEXT("yaw")
 				? FRotator(0.0, Transform.Rotator().Yaw, 0.0).Quaternion() : FQuat::Identity;
 			for (int32 Index = 0; Index < Parameters.Offsets.Num(); ++Index)
@@ -170,7 +170,7 @@ namespace UERLHeightFieldPrivate
 				const FVector2D& XY = Parameters.Offsets[Index];
 				const FVector Probe = Position + Rotation.RotateVector(FVector(XY.X * 100.0, XY.Y * 100.0, 0.0));
 				double ZCm = 0.0;
-				const bool bFound = Grid->TryGetWorldHeightCm(FVector2D(Probe.X, Probe.Y), ZCm);
+				const bool bFound = bValidLayout && TrySampleValidGrid(*Grid, FVector2D(Probe.X, Probe.Y), ZCm);
 				double HeightM = (ZCm - Position.Z) / 100.0;
 				if (!bFound || !FMath::IsFinite(HeightM) || HeightM > Parameters.StartHeightM
 					|| HeightM < -Parameters.EndDepthM)
@@ -182,7 +182,7 @@ namespace UERLHeightFieldPrivate
 					}
 					HeightM = -Parameters.EndDepthM;
 				}
-				Values[Index] = static_cast<float>(Parameters.Output == TEXT("height") ? HeightM : -HeightM);
+				Values[Index] = static_cast<float>(bOutputHeight ? HeightM : -HeightM);
 			}
 			return true;
 		}

@@ -20,6 +20,7 @@ from kinegen.core.config import (
     RslRlRunnerConfig,
     WorkerConfig,
 )
+from kinegen.core.config.atlas import ATLAS_ID
 from kinegen.core.config.robot import ObsType, RobotSpec, RobotTopology
 from kinegen.core.config.snapshot import decode_worker_args
 from kinegen.core.direct.robot_observation import ObservationShapeTable
@@ -99,7 +100,7 @@ class _FakeWorkerSession:
         self.commit_calls = 0
         self.ready_calls = 0
         self.step_calls: list[tuple[torch.Tensor, int | None]] = []
-        self.reset_calls: list[tuple[torch.Tensor, torch.Tensor | None]] = []
+        self.reset_calls: list[tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = []
         self.event_calls: list[EventEffect] = []
         self.close_calls: list[str] = []
         self._last_step_timing: dict[str, float] = {}
@@ -166,8 +167,7 @@ class _FakeWorkerSession:
         terrain_levels: torch.Tensor | None = None,
         reset_values: torch.Tensor | None = None,
     ) -> PostResetState:
-        del reset_values
-        self.reset_calls.append((reset_mask.clone(), None if terrain_levels is None else terrain_levels.clone()))
+        self.reset_calls.append((reset_mask.clone(), terrain_levels, reset_values))
         ep_i64 = self._episode.to(torch.int64)
         self._episode = torch.where(reset_mask, ep_i64 + 10, ep_i64).to(torch.uint64)
         fill = 99.0 + float(self.config.worker.run_seed - 100)
@@ -397,6 +397,59 @@ def test_multi_worker_session_step_sparse_reset_events_and_close(tmp_path: Path)
 
     session.close("done")
     assert all(w.close_calls == ["done"] for w in ordered)
+
+
+@pytest.mark.parametrize("count", [5, 6])
+def test_atlas_workers_interleave_slots_and_preserve_global_order(tmp_path: Path, count: int) -> None:
+    config = _config(tmp_path, slot_count=count)
+    tiles = [1, 4, 2, 5, 3, 0][:count]
+    scalars = {"atlas.rows": 2, "atlas.columns": 3, **{f"atlas.slot.{i}": tile for i, tile in enumerate(tiles)}}
+    worker = replace(config.worker, environment_id=ATLAS_ID, environment_config=scalars)
+    adapters: dict[str, _FakeWorkerSession] = {}
+
+    def make_worker(cfg: ResolvedRunConfig, _dev: object) -> _FakeWorkerSession:
+        adapter = _FakeWorkerSession(cfg, _robot_spec())
+        local_tiles = [cfg.worker.environment_config[f"atlas.slot.{i}"] for i in range(adapter.num_slots)]
+        adapter._episode = torch.tensor(local_tiles).to(torch.uint64)
+        adapters[cfg.logging.run_directory.name] = adapter
+        return adapter
+
+    session = MultiWorkerDirectSession.open(replace(config, worker=worker), num_workers=2, worker_factory=make_worker)
+    try:
+        even, odd = adapters["worker_0"], adapters["worker_1"]
+        assert even.config.worker.run_seed == odd.config.worker.run_seed == 100
+        initial = session.initialize_with_robot_spec(SessionSchema((), ()), lambda *_: SessionSchema((), ()))
+        assert initial.episode_index.tolist() == tiles
+        session.acknowledge_ready()
+
+        actions = torch.arange(count * 2, dtype=torch.float32).reshape(count, 2)
+        state = session.step(PhysicalCommandBatch({"robot.actuator.target": actions}), step_decimation=4)
+        assert torch.equal(even.step_calls[0][0], actions[[0, 2, 4]])
+        assert torch.equal(odd.step_calls[0][0], actions[[1, 3, 5][: count // 2]])
+        assert torch.equal(state["robot.body.root.body_pose"][:, :2], actions)
+        assert state.slot_fault_code.dtype == torch.uint16
+        assert state.episode_index.dtype == torch.uint64
+        assert state.episode_index.tolist() == tiles
+
+        mask = torch.arange(count) == 3
+        levels = torch.tensor(tiles) // 3
+        post = session.reset(mask, levels, actions)
+        assert not even.reset_calls
+        local_mask, local_levels, local_values = odd.reset_calls[0]
+        assert torch.equal(local_mask, mask[1::2])
+        assert local_levels is not None and torch.equal(local_levels, levels[1::2])
+        assert local_values is not None and torch.equal(local_values, actions[1::2])
+        assert post.episode_index.tolist() == [1, 4, 2, 15, 3, 0][:count]
+        assert post["robot.body.root.body_pose"][3, 0].item() == 99.0
+        assert post["robot.body.root.body_pose"][4, 0].item() == 0.0
+
+        mask[4] = True
+        response = session.apply_event(EventEffect("terrain_tier_params", actions, mask))
+        assert torch.equal(even.event_calls[0].values, actions[[0, 2, 4]])
+        assert response["terrain_levels"] == [{"slot_id": 3, "level": 3}, {"slot_id": 4, "level": 3}]
+        assert session.reset(mask).episode_index.tolist() == [1, 4, 2, 25, 13, 0][:count]
+    finally:
+        session.close()
 
 
 def test_multi_worker_open_cleans_up_on_partial_failure(tmp_path: Path) -> None:
