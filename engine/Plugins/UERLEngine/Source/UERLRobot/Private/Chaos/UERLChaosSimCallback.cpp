@@ -1,4 +1,5 @@
 #include "Chaos/UERLChaosSimCallback.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Async/ParallelFor.h"
 #include "Chaos/ChaosEngineInterface.h"
@@ -39,6 +40,7 @@ namespace
 		double BaseSolverTime = 0.0;
 
 		TArray<FPhysicsActorHandle> BodyProxies;
+		TArray<int32> ContactBodyIndices;
 		TArray<Chaos::FUniqueIdx> FlatGroundUniqueIds;
 		TArray<int32> SlotGroundOffsets;
 		TArray<FVector> SlotGroundUps;
@@ -67,6 +69,7 @@ namespace
 			BaseSolverFrame = 0;
 			BaseSolverTime = 0.0;
 			BodyProxies.Reset();
+			ContactBodyIndices.Reset();
 			FlatGroundUniqueIds.Reset();
 			SlotGroundOffsets.Reset();
 			SlotGroundUps.Reset();
@@ -190,6 +193,7 @@ namespace
 			JointsPerSlot = 0;
 			TargetsPerSlot = 0;
 			BodyProxies.Reset();
+			ContactBodyIndices.Reset();
 			FlatGroundUniqueIds.Reset();
 			SlotGroundOffsets.Reset();
 			SlotGroundUps.Reset();
@@ -229,6 +233,7 @@ namespace
 					bClockInitialized = true;
 				}
 				BodyProxies = Input.BodyProxies;
+				ContactBodyIndices = Input.ContactBodyIndices;
 				FlatGroundUniqueIds = Input.FlatGroundUniqueIds;
 				SlotGroundOffsets = Input.SlotGroundOffsets;
 				SlotGroundUps = Input.SlotGroundUps;
@@ -475,10 +480,11 @@ namespace
 			Output.JointAppliedTorque = LatestJointTorques;
 
 			const int32 TotalBodies = NumSlots * BodiesPerSlot;
+			TRACE_CPUPROFILER_EVENT_SCOPE(UERL_PT_ContactScan);
 			CSV_SCOPED_TIMING_STAT_GLOBAL(UERLPostSolveContacts);
 			Output.BodyImpulses.SetNumZeroed(TotalBodies);
 			Output.bBodyGroundSupported.SetNumZeroed(TotalBodies);
-			if (TotalBodies <= 0 || BodyProxies.Num() < TotalBodies)
+			if (ContactBodyIndices.IsEmpty() || BodyProxies.Num() < TotalBodies)
 			{
 				return;
 			}
@@ -518,7 +524,7 @@ namespace
 							GroundEnd - GroundStart);
 					}
 				}
-				for (int32 BodyIdx = 0; BodyIdx < BodiesPerSlot; ++BodyIdx)
+				for (const int32 BodyIdx : ContactBodyIndices)
 				{
 					Chaos::FGeometryParticleHandle* Handle = SlotParticles[BodyIdx];
 					Chaos::FPBDRigidParticleHandle* Rigid = Handle ? Handle->CastToRigidParticle() : nullptr;
@@ -551,6 +557,7 @@ namespace
 		double AccumulatedSolverTime = 0.0;
 
 		TArray<FPhysicsActorHandle> BodyProxies;
+		TArray<int32> ContactBodyIndices;
 		TArray<Chaos::FUniqueIdx> FlatGroundUniqueIds;
 		TArray<int32> SlotGroundOffsets;
 		TArray<FVector> SlotGroundUps;
@@ -718,6 +725,19 @@ public:
 		Input.TargetsPerSlot = TargetsCount;
 		Input.BaseSolverFrame = Solver.GetCurrentFrame();
 		Input.BaseSolverTime = static_cast<double>(Solver.GetSolverTime());
+		if (!Model.ContactBodyMask.IsEmpty() && Model.ContactBodyMask.Num() != Model.BodiesPerSlot)
+		{
+			OutError = TEXT("contact body mask must be empty or have one bit per body");
+			return false;
+		}
+		Input.ContactBodyIndices.Reset(Model.BodiesPerSlot);
+		for (int32 BodyIdx = 0; BodyIdx < Model.BodiesPerSlot; ++BodyIdx)
+		{
+			if (Model.ContactBodyMask.IsEmpty() || Model.ContactBodyMask[BodyIdx])
+			{
+				Input.ContactBodyIndices.Add(BodyIdx);
+			}
+		}
 		Input.BodyProxies.SetNumZeroed(TotalBodies);
 		Input.FlatGroundUniqueIds.Reset();
 		Input.SlotGroundOffsets.SetNum(Model.NumSlots + 1);

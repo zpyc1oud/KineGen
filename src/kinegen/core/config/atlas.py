@@ -25,13 +25,14 @@ class AtlasRoutes:
     initial: tuple[int, ...]
     columns: tuple[int, ...]
 
-    def scalars(self, worker: WorkerConfig, start: int = 0, end: int | None = None) -> dict[str, object]:
+    def scalars(self, worker: WorkerConfig, start: int = 0, end: int | None = None, step: int = 1) -> dict[str, object]:
         result = {
             k: v
             for k, v in worker.environment_config.items()
             if not k.startswith("atlas.slot.") and k != "atlas_column"
         }
-        for i, (row, column) in enumerate(zip(self.initial[start:end], self.columns[start:end], strict=True)):
+        slots = slice(start, end, step)
+        for i, (row, column) in enumerate(zip(self.initial[slots], self.columns[slots], strict=True)):
             result[f"atlas.slot.{i}"] = float(row * self.width + column)
         return result
 

@@ -21,6 +21,7 @@ public:
 	EUERLEnvironmentCollisionScope Scope() const;
 	ECollisionChannel Channel() const;
 	int32 CollisionGroup() const;
+	FUERLSlotCollisionProfile WithSharedRobotChannel(ECollisionChannel RobotChannel) const;
 	void ApplyRobot(UPrimitiveComponent& Component) const;
 	void ApplySlotEnvironment(UPrimitiveComponent& Component) const;
 	bool ApplyRobotBody(FBodyInstance& Body) const;

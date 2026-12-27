@@ -694,6 +694,11 @@ bool FUERLChaosSlotRegistry::ApplyModelUpdate(
 	}
 	FUERLCompiledRobotModel StagedModel = CachedModel;
 	bool bCallbackTopologyDirty = false;
+	if (EnumHasAnyFlags(Flags, EUERLPhysicsModelFlags::Contacts))
+	{
+		StagedModel.ContactBodyMask = NewModel.ContactBodyMask;
+		bCallbackTopologyDirty = true;
+	}
 	if (EnumHasAnyFlags(Flags, EUERLPhysicsModelFlags::Actuators))
 	{
 		StagedModel.Actuators = NewModel.Actuators;

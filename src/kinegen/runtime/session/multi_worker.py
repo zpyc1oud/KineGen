@@ -77,8 +77,7 @@ class _AbortableWorkerAdapter(Protocol):
 @dataclass(frozen=True, slots=True)
 class _WorkerSlice:
     index: int
-    start: int
-    end: int
+    slots: slice[int, int, int]
     config: ResolvedRunConfig
     adapter: _WorkerAdapter
 
@@ -186,9 +185,13 @@ class MultiWorkerDirectSession:
         make_worker = worker_factory or (lambda cfg, dev: UEWorkerSession.open(cfg, device=dev))
 
         atlas = AtlasRoutes.from_worker(config.worker)
+        slots = [
+            slice(i, config.worker.slot_count, num_workers) if atlas else slice(start, end, 1)
+            for i, (start, end) in enumerate(ranges)
+        ]
         sub_configs: list[ResolvedRunConfig] = []
         base_dir = Path(config.logging.run_directory)
-        for index, (start, end) in enumerate(ranges):
+        for index, shard in enumerate(slots):
             port = ports[index]
             sub_configs.append(
                 replace(
@@ -200,11 +203,11 @@ class MultiWorkerDirectSession:
                     ),
                     worker=replace(
                         config.worker,
-                        slot_count=end - start,
-                        environment_config=atlas.scalars(config.worker, start, end)
+                        slot_count=len(range(config.worker.slot_count)[shard]),
+                        environment_config=atlas.scalars(config.worker, shard.start, shard.stop, shard.step)
                         if atlas
                         else config.worker.environment_config,
-                        run_seed=config.worker.run_seed + index,
+                        run_seed=config.worker.run_seed if atlas else config.worker.run_seed + index,
                     ),
                     logging=replace(
                         config.logging,
@@ -232,8 +235,7 @@ class MultiWorkerDirectSession:
                     _cleanup_adapter(adapter)
                     raise SessionError("multi-worker open aborted")
                 opened[idx] = adapter
-            start, end = ranges[idx]
-            return _WorkerSlice(idx, start, end, sub_cfg, adapter)
+            return _WorkerSlice(idx, slots[idx], sub_cfg, adapter)
 
         futures: list[Future[_WorkerSlice]] = [
             executor.submit(copy_context().run, _open_one, i) for i in range(num_workers)
@@ -286,6 +288,16 @@ class MultiWorkerDirectSession:
     def last_reset_timing(self) -> Mapping[str, float]:
         return self._last_reset_timing
 
+    def _merge(self, parts: list[torch.Tensor]) -> torch.Tensor:
+        if self._workers[0].slots.step == 1:
+            return torch.cat(parts)
+        if self.num_slots % len(parts) == 0:
+            return torch.stack(parts, dim=1).flatten(0, 1)
+        merged = parts[0].new_empty((self.num_slots, *parts[0].shape[1:]))
+        for worker, part in zip(self._workers, parts, strict=True):
+            merged[worker.slots] = part
+        return merged
+
     def initialize_with_robot_spec(
         self,
         schema: SessionSchema,
@@ -323,12 +335,12 @@ class MultiWorkerDirectSession:
 
         values: dict[str, torch.Tensor] = {}
         for name in initial_states[0].values:
-            concat = torch.cat([state.values[name] for state in initial_states], dim=0)
+            concat = self._merge([state.values[name] for state in initial_states])
             values[name] = concat
             self._value_specs[name] = (tuple(concat.shape[1:]), concat.dtype)
-        state_valid = torch.cat([state.state_valid for state in initial_states], dim=0)
-        fault_code = torch.cat([state.slot_fault_code for state in initial_states], dim=0)
-        episode_index = torch.cat([state.episode_index for state in initial_states], dim=0)
+        state_valid = self._merge([state.state_valid for state in initial_states])
+        fault_code = self._merge([state.slot_fault_code for state in initial_states])
+        episode_index = self._merge([state.episode_index for state in initial_states])
         self._episode_index = episode_index
         return InitialState(values, state_valid, fault_code, episode_index)
 
@@ -343,17 +355,17 @@ class MultiWorkerDirectSession:
     def step(self, command: PhysicalCommandBatch, step_decimation: int | None = None) -> TransitionState:
         self._ensure_operational()
         sub_commands = [
-            PhysicalCommandBatch({name: tensor[w.start : w.end] for name, tensor in command.values.items()})
+            PhysicalCommandBatch({name: tensor[w.slots] for name, tensor in command.values.items()})
             for w in self._workers
         ]
         results = self._run_parallel(
             list(zip(self._workers, sub_commands, strict=True)),
             lambda pair: pair[0].adapter.step(pair[1], step_decimation=step_decimation),
         )
-        values = {name: torch.cat([res.values[name] for res in results], dim=0) for name in results[0].values}
-        state_valid = torch.cat([res.state_valid for res in results], dim=0)
-        fault_code = torch.cat([res.slot_fault_code for res in results], dim=0)
-        episode_index = torch.cat([res.episode_index for res in results], dim=0)
+        values = {name: self._merge([res.values[name] for res in results]) for name in results[0].values}
+        state_valid = self._merge([res.state_valid for res in results])
+        fault_code = self._merge([res.slot_fault_code for res in results])
+        episode_index = self._merge([res.episode_index for res in results])
         self._last_step_timing = _aggregate_max_timings([w.adapter.last_step_timing for w in self._workers])
         return TransitionState(values, state_valid, fault_code, episode_index)
 
@@ -370,10 +382,10 @@ class MultiWorkerDirectSession:
 
         active: list[tuple[_WorkerSlice, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = []
         for worker in self._workers:
-            local_mask = mask_vec[worker.start : worker.end]
+            local_mask = mask_vec[worker.slots]
             if bool(local_mask.any()):
-                local_levels = None if terrain_levels is None else terrain_levels[worker.start : worker.end]
-                local_values = None if reset_values is None else reset_values[worker.start : worker.end]
+                local_levels = None if terrain_levels is None else terrain_levels[worker.slots]
+                local_values = None if reset_values is None else reset_values[worker.slots]
                 active.append((worker, local_mask, local_levels, local_values))
 
         if not active:
@@ -398,10 +410,10 @@ class MultiWorkerDirectSession:
 
         if len(active) == len(self._workers):
             merged_values = {
-                name: torch.cat([res.values[name] for res in sub_results], dim=0) for name in sub_results[0].values
+                name: self._merge([res.values[name] for res in sub_results]) for name in sub_results[0].values
             }
-            fault_code = torch.cat([res.slot_fault_code for res in sub_results], dim=0)
-            episode_index = torch.cat([res.episode_index for res in sub_results], dim=0)
+            fault_code = self._merge([res.slot_fault_code for res in sub_results])
+            episode_index = self._merge([res.episode_index for res in sub_results])
             self._episode_index = episode_index
         else:
             ref_values = sub_results[0].values
@@ -417,9 +429,9 @@ class MultiWorkerDirectSession:
             episode_index = self._episode_index.clone()
             for (worker, _m, _l, _v), sub in zip(active, sub_results, strict=True):
                 for name, out_tensor in merged_values.items():
-                    out_tensor[worker.start : worker.end] = sub.values[name]
-                fault_code[worker.start : worker.end] = sub.slot_fault_code
-                episode_index[worker.start : worker.end] = sub.episode_index
+                    out_tensor[worker.slots] = sub.values[name]
+                fault_code[worker.slots] = sub.slot_fault_code
+                episode_index[worker.slots] = sub.episode_index
             self._episode_index = episode_index
 
         aggregated = _aggregate_max_timings([item[0].adapter.last_reset_timing for item in active])
@@ -434,9 +446,9 @@ class MultiWorkerDirectSession:
             raise SessionError("event mask must contain one value per Slot")
         active: list[tuple[_WorkerSlice, EventEffect]] = []
         for worker in self._workers:
-            local_mask = effect.mask[worker.start : worker.end]
+            local_mask = effect.mask[worker.slots]
             if bool(local_mask.any()):
-                local_values = effect.values[worker.start : worker.end]
+                local_values = effect.values[worker.slots]
                 active.append(
                     (
                         worker,
@@ -462,11 +474,13 @@ class MultiWorkerDirectSession:
                     if isinstance(slot_id, int) and isinstance(level, int):
                         merged_levels.append(
                             {
-                                "slot_id": int(slot_id) + worker.start,
+                                "slot_id": worker.slots.start + slot_id * worker.slots.step,
                                 "level": int(level),
                             }
                         )
         if has_terrain_levels:
+            if self._workers[0].slots.step != 1:
+                merged_levels.sort(key=lambda item: item["slot_id"])
             combined["terrain_levels"] = merged_levels
         return combined
 

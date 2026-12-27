@@ -29,6 +29,19 @@ namespace UERLGenericRobot
 }
 namespace
 {
+	TBitArray<> BuildContactBodyMask(TConstArrayView<FUERLRobotObservationPlanEntry> Plan, int32 BodiesPerSlot)
+	{
+		TBitArray<> Mask(false, BodiesPerSlot);
+		for (const FUERLRobotObservationPlanEntry& Entry : Plan)
+		{
+			if (Entry.Type == EUERLObservationType::Contact || Entry.Type == EUERLObservationType::ContactForce)
+			{
+				Mask[Entry.BodyIndex] = true;
+			}
+		}
+		return Mask;
+	}
+
 	class FUERLGenericRobot final : public IUERLRobot
 	{
 		struct FSlot
@@ -123,24 +136,7 @@ namespace
 		{
 			TArray<FUERLFieldDescriptor> SelectedRobotFields;
 			SelectRobotObservationFields(AvailableStateFields, SelectedStateFields, SelectedRobotFields);
-			ContactSupportBodyIndices.Reset();
-			ContactForceBodyIndices.Reset();
-			if (!CompileRobotObservationPlan(Topology, SelectedRobotFields, Plan, OutError))
-			{
-				return false;
-			}
-			for (const FUERLRobotObservationPlanEntry& Entry : Plan)
-			{
-				if (Entry.Type == EUERLObservationType::Contact)
-				{
-					ContactSupportBodyIndices.AddUnique(Entry.BodyIndex);
-				}
-				else if (Entry.Type == EUERLObservationType::ContactForce)
-				{
-					ContactForceBodyIndices.AddUnique(Entry.BodyIndex);
-				}
-			}
-			return true;
+			return CompileRobotObservationPlan(Topology, SelectedRobotFields, Plan, OutError);
 		}
 
 		virtual bool SpawnIntoSlots(
@@ -324,19 +320,6 @@ namespace
 			{
 				return false;
 			}
-			TArray<int32> NewContactSupportBodyIndices;
-			TArray<int32> NewContactForceBodyIndices;
-			for (const FUERLRobotObservationPlanEntry& Entry : NewPlan)
-			{
-				if (Entry.Type == EUERLObservationType::Contact)
-				{
-					NewContactSupportBodyIndices.AddUnique(Entry.BodyIndex);
-				}
-				else if (Entry.Type == EUERLObservationType::ContactForce)
-				{
-					NewContactForceBodyIndices.AddUnique(Entry.BodyIndex);
-				}
-			}
 			TArray<FUERLActuatorConfig> NewDriveActuators;
 			for (const FUERLActuatorConfig& Actuator : NewActuators)
 			{
@@ -355,10 +338,12 @@ namespace
 			}
 
 			FUERLCompiledRobotModel CandidateModel = PhysicsModel;
+			CandidateModel.ContactBodyMask = BuildContactBodyMask(NewPlan, Topology.BodyNames.Num());
 			CandidateModel.Actuators.Reset(NewActuators.Num());
 			CandidateModel.Actuators.Append(NewActuators.GetData(), NewActuators.Num());
 			if (PhysicsBatch.IsBound()
-				&& !PhysicsBatch.UpdateModel(EUERLPhysicsModelFlags::Actuators, CandidateModel, OutError))
+				&& !PhysicsBatch.UpdateModel(
+					EUERLPhysicsModelFlags::Actuators | EUERLPhysicsModelFlags::Contacts, CandidateModel, OutError))
 			{
 				return false;
 			}
@@ -375,8 +360,6 @@ namespace
 				}
 			}
 			Plan = MoveTemp(NewPlan);
-			ContactSupportBodyIndices = MoveTemp(NewContactSupportBodyIndices);
-			ContactForceBodyIndices = MoveTemp(NewContactForceBodyIndices);
 			Actuators.Reset(NewActuators.Num());
 			Actuators.Append(NewActuators.GetData(), NewActuators.Num());
 			DriveActuators = MoveTemp(NewDriveActuators);
@@ -407,7 +390,7 @@ namespace
 		virtual void SamplePhysicsContacts(double SolverStepSeconds) override
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(UERL_GenericRobot_SamplePhysicsContacts);
-			if (ContactSupportBodyIndices.IsEmpty() && ContactForceBodyIndices.IsEmpty())
+			if (!PhysicsModel.ContactBodyMask.Contains(true))
 			{
 				return;
 			}
@@ -939,6 +922,7 @@ namespace
 			PhysicsModel.BodyNames = Topology.BodyNames;
 			PhysicsModel.Topology = Topology;
 			PhysicsModel.Actuators = Actuators;
+			PhysicsModel.ContactBodyMask = BuildContactBodyMask(Plan, PhysicsModel.BodiesPerSlot);
 
 			OutBindings.Reset(Slots.Num());
 			PhysicsModel.SlotRootCanonicalTransform.Reserve(Slots.Num());
@@ -995,8 +979,6 @@ namespace
 		TArray<FUERLActuatorConfig> DriveActuators;
 		TArray<FUERLResetBinding> ResetBindings;
 		TArray<FUERLRobotObservationPlanEntry> Plan;
-		TArray<int32> ContactSupportBodyIndices;
-		TArray<int32> ContactForceBodyIndices;
 		TArray<int32> ParentBodyIndices;
 		TArray<FSlot> Slots;
 		bool bFloatingRoot = false;

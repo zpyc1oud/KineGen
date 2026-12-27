@@ -1,4 +1,5 @@
 #include "UERLGenericRobotObservationSampler.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "UERLBatchBinding.h"
 #include "UERLGenericRobotKinematics.h"
@@ -264,6 +265,7 @@ bool BuildGenericRobotTerrainQueryBatch(
 	FUERLTerrainQueryBatchRequest& OutRequest,
 	TArray<FUERLSlotTerrainRaySlice>& OutSlices)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UERL_Terrain_BuildRays);
 	OutRequest.SlotIndices.Reset();
 	OutRequest.RaysPerSlot.Reset();
 	OutRequest.ProbeStartsMeters.Reset();

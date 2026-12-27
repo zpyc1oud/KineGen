@@ -22,7 +22,8 @@ enum class EUERLPhysicsModelFlags : uint32
 	Solver = 1u << 1,
 	Collision = 1u << 2,
 	Mass = 1u << 3,
-	All = Actuators | Solver | Collision | Mass,
+	Contacts = 1u << 4,
+	All = Actuators | Solver | Collision | Mass | Contacts,
 };
 ENUM_CLASS_FLAGS(EUERLPhysicsModelFlags);
 
@@ -80,6 +81,7 @@ struct UERLROBOT_API FUERLCompiledRobotModel
 	TArray<float> ActuatorDamping;
 	TArray<float> ActuatorEffortLimit;
 
+	TBitArray<> ContactBodyMask;
 	FUERLSolverIterationSpec Iterations;
 };
 

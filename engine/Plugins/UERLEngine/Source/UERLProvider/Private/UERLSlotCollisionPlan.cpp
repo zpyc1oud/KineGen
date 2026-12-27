@@ -8,7 +8,7 @@ bool FUERLSlotCollisionProfile::IsValid() const
 {
 	return CollisionScope == EUERLEnvironmentCollisionScope::SlotIsolated
 		? ChannelIndex < FUERLSlotCollisionPlan::MaxSlots && CollisionGroupValue == 0
-		: ChannelIndex == MAX_uint8 && CollisionGroupValue > 0;
+		: ChannelIndex < FUERLSlotCollisionPlan::MaxSlots && CollisionGroupValue > 0;
 }
 
 EUERLEnvironmentCollisionScope FUERLSlotCollisionProfile::Scope() const
@@ -31,19 +31,24 @@ int32 FUERLSlotCollisionProfile::CollisionGroup() const
 	return CollisionGroupValue;
 }
 
+FUERLSlotCollisionProfile FUERLSlotCollisionProfile::WithSharedRobotChannel(ECollisionChannel RobotChannel) const
+{
+	check(Scope() == EUERLEnvironmentCollisionScope::SharedWorld);
+	check(RobotChannel >= ECC_GameTraceChannel1 && RobotChannel <= ECC_GameTraceChannel50);
+	return FUERLSlotCollisionProfile(CollisionScope, RobotChannel, CollisionGroupValue);
+}
+
 void FUERLSlotCollisionProfile::ApplyRobot(UPrimitiveComponent& Component) const
 {
+	const ECollisionChannel RobotChannel = static_cast<ECollisionChannel>(ChannelIndex);
+	check(IsValid());
 	Component.SetCollisionResponseToAllChannels(ECR_Ignore);
-	if (Scope() == EUERLEnvironmentCollisionScope::SlotIsolated)
+	Component.SetCollisionObjectType(RobotChannel);
+	Component.SetCollisionResponseToChannel(RobotChannel, ECR_Block);
+	if (CollisionScope == EUERLEnvironmentCollisionScope::SharedWorld)
 	{
-		const ECollisionChannel SlotChannel = Channel();
-		Component.SetCollisionObjectType(SlotChannel);
-		Component.SetCollisionResponseToChannel(SlotChannel, ECR_Block);
-		return;
+		Component.SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
 	}
-	Component.SetCollisionObjectType(ECC_PhysicsBody);
-	Component.SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
-	Component.SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
 }
 
 void FUERLSlotCollisionProfile::ApplySlotEnvironment(UPrimitiveComponent& Component) const
@@ -103,7 +108,7 @@ bool FUERLSlotCollisionPlan::Compile(
 	{
 		Profiles.Add(Scope == EUERLEnvironmentCollisionScope::SlotIsolated
 			? FUERLSlotCollisionProfile(Scope, static_cast<uint8>(SlotId), 0)
-			: FUERLSlotCollisionProfile(Scope, MAX_uint8, SlotId + 1));
+			: FUERLSlotCollisionProfile(Scope, ECC_PhysicsBody, SlotId + 1));
 	}
 	return true;
 }

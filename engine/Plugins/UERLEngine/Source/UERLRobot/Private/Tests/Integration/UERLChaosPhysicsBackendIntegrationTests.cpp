@@ -508,6 +508,26 @@ bool FUERLChaosBackendContactsAndAgeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Second grounded step reports bGroundSupported=1"),
 		static_cast<int32>(Batch.LatestFrame().Contacts.bGroundSupported[RootOff]), 1);
 
+	Model.ContactBodyMask.Init(true, Model.BodiesPerSlot);
+	Model.ContactBodyMask[RootOff] = false;
+	TestTrue(TEXT("Exclude the grounded body"), Batch.UpdateModel(EUERLPhysicsModelFlags::Contacts, Model, Error));
+	StepAndTick();
+	TestTrue(TEXT("Sample other bodies"), Batch.SampleContacts({ 0 }, 0.005, Error));
+	TestEqual(TEXT("Excluded body no longer reports support"),
+		static_cast<int32>(Batch.LatestFrame().Contacts.bGroundSupported[RootOff]), 0);
+	TestTrue(TEXT("Excluded body no longer reports force"),
+		Batch.LatestFrame().Contacts.NetForceNewtons[RootOff].IsNearlyZero());
+
+	Model.ContactBodyMask.Init(false, Model.BodiesPerSlot);
+	Model.ContactBodyMask[RootOff] = true;
+	TestTrue(TEXT("Select only the grounded body"), Batch.UpdateModel(EUERLPhysicsModelFlags::Contacts, Model, Error));
+	StepAndTick();
+	TestTrue(TEXT("Sample grounded body"), Batch.SampleContacts({ 0 }, 0.005, Error));
+	TestEqual(TEXT("Selected body reports support again"),
+		static_cast<int32>(Batch.LatestFrame().Contacts.bGroundSupported[RootOff]), 1);
+	TestTrue(TEXT("Selected body reports upward force again"),
+		Batch.LatestFrame().Contacts.NetForceNewtons[RootOff].Z > 0.0);
+
 	FUERLSlotResetBatch HoverBatch;
 	FUERLSlotResetEntry HoverEntry;
 	HoverEntry.SlotIndex = 0;

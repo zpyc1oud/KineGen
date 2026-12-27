@@ -1,5 +1,6 @@
 #include "UERLAuthoredAtlas.h"
 #include "UERLPhysicsSnapshot.h"
+#include "UERLWorkerLog.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -8,7 +9,9 @@
 #include "EngineUtils.h"
 #include "GameFramework/DefaultPawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/PackageName.h"
 
 const FName UERLAuthoredAtlas::EnvironmentId(TEXT("uerl.environment.authored_terrain_atlas"));
@@ -35,8 +38,30 @@ namespace
 		return FMath::IsFinite(Value);
 	}
 
+	ECollisionChannel AtlasRobotChannel(int32 Bucket)
+	{
+		return static_cast<ECollisionChannel>(ECC_GameTraceChannel1 + Bucket);
+	}
+
+	bool SupportsRobotBuckets(const UStaticMeshComponent& Mesh, int32 BucketCount)
+	{
+		if (Mesh.GetCollisionResponseToChannel(ECC_PhysicsBody) != ECR_Block)
+		{
+			return false;
+		}
+		for (int32 Bucket = 0; Bucket < BucketCount; ++Bucket)
+		{
+			if (Mesh.GetCollisionResponseToChannel(AtlasRobotChannel(Bucket)) != ECR_Block)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	struct FAtlas
 	{
+		int32 RobotBuckets = 1;
 		TArray<FVector> Ground;
 		TArray<TWeakObjectPtr<AStaticMeshActor>> Columns;
 
@@ -90,6 +115,12 @@ namespace
 					{
 						Error = FString::Printf(TEXT("unexpected atlas collider %s"), *Primitive->GetPathName());
 						return false;
+					}
+					if (RobotBuckets > 1 && !SupportsRobotBuckets(*Mesh, RobotBuckets))
+					{
+						UE_LOG(LogUERLWorker, Warning, TEXT("Atlas collider %s lacks bucket response, using PhysicsBody"),
+							*Mesh->GetPathName());
+						RobotBuckets = 1;
 					}
 					if (bBorder) { bFoundBorder = true; }
 					else { Columns[Col] = Actor; }
@@ -174,10 +205,22 @@ namespace
 				DisabledPawn = Pawn;
 				Pawn->SetActorEnableCollision(false);
 			}
+			int32 RequestedBuckets = 1;
+			if (Scalars[SharedKey] == 1.0
+				&& FParse::Value(FCommandLine::Get(), TEXT("UERLAtlasBuckets="), RequestedBuckets))
+			{
+				if (RequestedBuckets < 1 || RequestedBuckets > 16 || !FMath::IsPowerOfTwo(RequestedBuckets))
+				{
+					Error = TEXT("UERLAtlasBuckets must be 1, 2, 4, 8 or 16");
+					return false;
+				}
+				Atlas.RobotBuckets = RequestedBuckets;
+			}
 			if (!Atlas.Load(World, Rows, Cols, Error))
 			{
 				return false;
 			}
+			UE_LOG(LogUERLWorker, Display, TEXT("[VERIFY] Atlas robot buckets=%d slots=%d"), Atlas.RobotBuckets, Count);
 			for (int32 I = 0; I < Count; ++I)
 			{
 				const int32 Tile = InitialTiles[I];
@@ -193,7 +236,9 @@ namespace
 				Slot.bTerrainBoundsValid = true;
 				Slot.AtlasColumn = Col;
 				Slot.AtlasInitialLevel = static_cast<uint16>(Tile / Cols);
-				Slot.CollisionProfile = Plan.Profile(I);
+				Slot.CollisionProfile = Atlas.RobotBuckets > 1
+					? Plan.Profile(I).WithSharedRobotChannel(AtlasRobotChannel(I % Atlas.RobotBuckets))
+					: Plan.Profile(I);
 				Slot.TerrainQueryActors.Add(Actor);
 				Slot.GroundComponents.Add(Actor->GetStaticMeshComponent());
 			}
