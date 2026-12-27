@@ -165,7 +165,7 @@ namespace
 					static_cast<float>(LocalRot.Z),
 					static_cast<float>(LocalRot.W),
 				};
-				checkf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
+				verifyf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
 					TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			}
 			break;
@@ -175,7 +175,7 @@ namespace
 					State.BodyLinVelMeters[State.BodyOffset(SIdx, Entry.BodyIndex)]);
 				const float Values[] = {
 					static_cast<float>(Velocity.X), static_cast<float>(Velocity.Y), static_cast<float>(Velocity.Z) };
-				checkf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
+				verifyf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
 					TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			}
 			break;
@@ -185,16 +185,16 @@ namespace
 					State.BodyAngVelRad[State.BodyOffset(SIdx, Entry.BodyIndex)]);
 				const float Values[] = {
 					static_cast<float>(Velocity.X), static_cast<float>(Velocity.Y), static_cast<float>(Velocity.Z) };
-				checkf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
+				verifyf(WriteVectorValue(TConstArrayView<float>(Values, UE_ARRAY_COUNT(Values))),
 					TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			}
 			break;
 		case EUERLObservationType::JointPosition:
-			checkf(WriteScalarValue(State.JointPos[State.JointOffset(SIdx, Entry.JointIndex)]),
+			verifyf(WriteScalarValue(State.JointPos[State.JointOffset(SIdx, Entry.JointIndex)]),
 				TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			break;
 		case EUERLObservationType::JointVelocity:
-			checkf(WriteScalarValue(State.JointVel[State.JointOffset(SIdx, Entry.JointIndex)]),
+			verifyf(WriteScalarValue(State.JointVel[State.JointOffset(SIdx, Entry.JointIndex)]),
 				TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			break;
 		case EUERLObservationType::GroundClearance:
@@ -204,7 +204,7 @@ namespace
 				{
 					return false;
 				}
-				checkf(WriteScalarValue(Value),
+				verifyf(WriteScalarValue(Value),
 					TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			}
 			break;
@@ -214,16 +214,16 @@ namespace
 				{
 					return false;
 				}
-				checkf(WriteVectorValue(*Slot.TerrainHeightValues),
+				verifyf(WriteVectorValue(*Slot.TerrainHeightValues),
 					TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			}
 			break;
 		case EUERLObservationType::Contact:
-			checkf(WriteScalarValue(ResolveObservationContactSupport(Slot, Topology, Entry.BodyIndex)),
+			verifyf(WriteScalarValue(ResolveObservationContactSupport(Slot, Topology, Entry.BodyIndex)),
 				TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			break;
 		case EUERLObservationType::ContactForce:
-			checkf(WriteScalarValue(ResolveObservationContactForce(Slot, Topology, Entry.BodyIndex)),
+			verifyf(WriteScalarValue(ResolveObservationContactForce(Slot, Topology, Entry.BodyIndex)),
 				TEXT("generic Robot failed to write State field '%s'"), *Entry.FieldName.ToString());
 			break;
 		default:

@@ -18,6 +18,16 @@ namespace UERLChaosMath
 	constexpr float GroundSupportForceThresholdN = 1.0e-3f;
 	constexpr double GroundSupportNormalCosThreshold = 0.5;
 
+	struct FSimDriveAxis
+	{
+		EUERLJointCoordinate Coordinate = EUERLJointCoordinate::None;
+		int32 FlatJointIndex = INDEX_NONE;
+		int32 FlatTargetIndex = INDEX_NONE;
+		double Stiffness = 0.0;
+		double Damping = 0.0;
+		double EffortLimit = 0.0;
+	};
+
 	struct FSimDriveActuator
 	{
 		FQuat ChildRefRotation = FQuat::Identity;
@@ -25,14 +35,11 @@ namespace UERLChaosMath
 		Chaos::FJointConstraintPhysicsProxy* JointProxy = nullptr;
 		FPhysicsActorHandle Child = nullptr;
 		FPhysicsActorHandle Parent = nullptr;
-		double Stiffness = 0.0;
-		double Damping = 0.0;
-		double EffortLimit = 0.0;
 		int32 SlotIdx = 0;
-		int32 FlatJointIndex = INDEX_NONE;
-		int32 FlatTargetIndex = INDEX_NONE;
-		EUERLJointCoordinate Coordinate = EUERLJointCoordinate::None;
-		bool bTwist = false;
+		int32 AxisCount = 0;
+		FSimDriveAxis Axes[3];
+		bool bHasTwist = false;
+		bool bHasSwing = false;
 	};
 
 	struct FSimEffortActuator
@@ -61,6 +68,7 @@ namespace UERLChaosMath
 
 	float ComputeDriveAppliedTorquePT(
 		const FSimDriveActuator& Drive,
+		const FSimDriveAxis& Axis,
 		float Target,
 		float TorqueScale);
 

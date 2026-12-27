@@ -274,5 +274,54 @@ bool FUERLTopologyReflectorCanonicalOrderTest::RunTest(const FString& Parameters
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FUERLTopologyReflectorMultiDofAngularTest,
+	"UERL.Unit.Robot.TopologyReflector.MultiDofAngular",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUERLTopologyReflectorMultiDofAngularTest::RunTest(const FString& Parameters)
+{
+	UPhysicsAsset* Asset = NewObject<UPhysicsAsset>(GetTransientPackageAsObject());
+	const FName Torso = AddBody(*Asset, TEXT("torso"));
+	const FName UpperArm = AddBody(*Asset, TEXT("upperarm_r"));
+	UPhysicsConstraintTemplate* Shoulder = NewObject<UPhysicsConstraintTemplate>(Asset);
+	FConstraintInstance& Instance = Shoulder->DefaultInstance;
+	Instance.JointName = FName(TEXT("upperarm_r"));
+	Instance.ConstraintBone2 = Torso;
+	Instance.ConstraintBone1 = UpperArm;
+	Instance.SetLinearXMotion(ELinearConstraintMotion::LCM_Locked);
+	Instance.SetLinearYMotion(ELinearConstraintMotion::LCM_Locked);
+	Instance.SetLinearZMotion(ELinearConstraintMotion::LCM_Locked);
+	Instance.SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Limited, 60.0f);
+	Instance.SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Limited, 45.0f);
+	Instance.SetAngularTwistLimit(EAngularConstraintMotion::ACM_Limited, 30.0f);
+	Asset->ConstraintSetup.Add(Shoulder);
+
+	FUERLRobotTopology Topology;
+	FString Error;
+	if (!TestTrue(TEXT("3-DOF angular constraint reflects"), ReflectPhysicsAssetTopology(Asset, Topology, Error)))
+	{
+		return false;
+	}
+	TestEqual(TEXT("two bodies reflected without duplication"), Topology.BodyNames.Num(), 2);
+	if (!TestEqual(TEXT("3-DOF expands to 3 scalar joints"), Topology.Joints.Num(), 3))
+	{
+		return false;
+	}
+	TestEqual(TEXT("axis 0 name"), Topology.Joints[0].Name, FName(TEXT("upperarm_r_swing1")));
+	TestEqual(TEXT("axis 1 name"), Topology.Joints[1].Name, FName(TEXT("upperarm_r_swing2")));
+	TestEqual(TEXT("axis 2 name"), Topology.Joints[2].Name, FName(TEXT("upperarm_r_twist")));
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		TestEqual(TEXT("shared constraint name"), Topology.Joints[Index].GetConstraintName(), FName(TEXT("upperarm_r")));
+		TestEqual(TEXT("scalar DOF"), Topology.Joints[Index].DegreesOfFreedom, 1);
+		TestEqual(TEXT("parent body index"), Topology.Joints[Index].ParentBodyIndex, 0);
+		TestEqual(TEXT("child body index"), Topology.Joints[Index].ChildBodyIndex, 1);
+	}
+	TestTrue(TEXT("swing1 limit"), FMath::IsNearlyEqual(Topology.Joints[0].UpperLimit, FMath::DegreesToRadians(60.0)));
+	TestTrue(TEXT("swing2 limit"), FMath::IsNearlyEqual(Topology.Joints[1].UpperLimit, FMath::DegreesToRadians(45.0)));
+	TestTrue(TEXT("twist limit"), FMath::IsNearlyEqual(Topology.Joints[2].UpperLimit, FMath::DegreesToRadians(30.0)));
+	return true;
+}
 
 #endif

@@ -12,76 +12,78 @@
 
 namespace UERLTopologyReflectorDetail
 {
+	struct FReflectedCoordinate
+	{
+		EUERLJointCoordinate Coordinate = EUERLJointCoordinate::None;
+		EUERLJointCoordinateType CoordinateType = EUERLJointCoordinateType::None;
+		bool bHasPositionLimit = false;
+		double LowerLimit = 0.0;
+		double UpperLimit = 0.0;
+	};
+
 	void AppendLinearCoordinate(
 		ELinearConstraintMotion Motion,
 		float LimitCentimetres,
 		EUERLJointCoordinate Coordinate,
-		FUERLJointTopology& Joint)
+		TArray<FReflectedCoordinate>& OutLinear)
 	{
 		if (Motion == ELinearConstraintMotion::LCM_Locked)
 		{
 			return;
 		}
-
-		++Joint.DegreesOfFreedom;
-		if (Joint.DegreesOfFreedom != 1)
-		{
-			return;
-		}
-
-		Joint.Coordinate = Coordinate;
-		Joint.CoordinateType = EUERLJointCoordinateType::Prismatic;
+		FReflectedCoordinate Entry;
+		Entry.Coordinate = Coordinate;
+		Entry.CoordinateType = EUERLJointCoordinateType::Prismatic;
 		if (Motion == ELinearConstraintMotion::LCM_Limited)
 		{
 			const double LimitMetres = static_cast<double>(LimitCentimetres) / 100.0;
-			Joint.bHasPositionLimit = true;
-			Joint.LowerLimit = -LimitMetres;
-			Joint.UpperLimit = LimitMetres;
+			Entry.bHasPositionLimit = true;
+			Entry.LowerLimit = -LimitMetres;
+			Entry.UpperLimit = LimitMetres;
 		}
+		OutLinear.Add(Entry);
 	}
 
 	void AppendAngularCoordinate(
 		EAngularConstraintMotion Motion,
 		float LimitDegrees,
 		EUERLJointCoordinate Coordinate,
-		FUERLJointTopology& Joint)
+		TArray<FReflectedCoordinate>& OutAngular)
 	{
 		if (Motion == EAngularConstraintMotion::ACM_Locked)
 		{
 			return;
 		}
-
-		++Joint.DegreesOfFreedom;
-		if (Joint.DegreesOfFreedom != 1)
-		{
-			return;
-		}
-
-		Joint.Coordinate = Coordinate;
-		Joint.CoordinateType = EUERLJointCoordinateType::Revolute;
+		FReflectedCoordinate Entry;
+		Entry.Coordinate = Coordinate;
+		Entry.CoordinateType = EUERLJointCoordinateType::Revolute;
 		if (Motion == EAngularConstraintMotion::ACM_Limited)
 		{
 			const double LimitRadians = FMath::DegreesToRadians(static_cast<double>(LimitDegrees));
-			Joint.bHasPositionLimit = true;
-			Joint.LowerLimit = -LimitRadians;
-			Joint.UpperLimit = LimitRadians;
+			Entry.bHasPositionLimit = true;
+			Entry.LowerLimit = -LimitRadians;
+			Entry.UpperLimit = LimitRadians;
 		}
+		OutAngular.Add(Entry);
 	}
 
-	void ReflectConstraintCoordinates(const FConstraintInstance& Instance, FUERLJointTopology& Joint)
+	void ReflectConstraintCoordinates(
+		const FConstraintInstance& Instance,
+		TArray<FReflectedCoordinate>& OutLinear,
+		TArray<FReflectedCoordinate>& OutAngular)
 	{
 		AppendLinearCoordinate(
-			Instance.GetLinearXMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearX, Joint);
+			Instance.GetLinearXMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearX, OutLinear);
 		AppendLinearCoordinate(
-			Instance.GetLinearYMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearY, Joint);
+			Instance.GetLinearYMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearY, OutLinear);
 		AppendLinearCoordinate(
-			Instance.GetLinearZMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearZ, Joint);
+			Instance.GetLinearZMotion(), Instance.GetLinearLimit(), EUERLJointCoordinate::LinearZ, OutLinear);
 		AppendAngularCoordinate(
-			Instance.GetAngularSwing1Motion(), Instance.GetAngularSwing1Limit(), EUERLJointCoordinate::Swing1, Joint);
+			Instance.GetAngularSwing1Motion(), Instance.GetAngularSwing1Limit(), EUERLJointCoordinate::Swing1, OutAngular);
 		AppendAngularCoordinate(
-			Instance.GetAngularSwing2Motion(), Instance.GetAngularSwing2Limit(), EUERLJointCoordinate::Swing2, Joint);
+			Instance.GetAngularSwing2Motion(), Instance.GetAngularSwing2Limit(), EUERLJointCoordinate::Swing2, OutAngular);
 		AppendAngularCoordinate(
-			Instance.GetAngularTwistMotion(), Instance.GetAngularTwistLimit(), EUERLJointCoordinate::Twist, Joint);
+			Instance.GetAngularTwistMotion(), Instance.GetAngularTwistLimit(), EUERLJointCoordinate::Twist, OutAngular);
 	}
 
 	bool IsFinitePositionLimit(const FUERLJointTopology& Joint)
@@ -111,13 +113,24 @@ namespace UERLTopologyReflectorDetail
 			}
 			Children.Sort([&](int32 Left, int32 Right)
 			{
-				return OldBodyNames[OldJoints[Left].ChildBodyIndex].ToString()
-					< OldBodyNames[OldJoints[Right].ChildBodyIndex].ToString();
+				const FString LeftName = OldBodyNames[OldJoints[Left].ChildBodyIndex].ToString();
+				const FString RightName = OldBodyNames[OldJoints[Right].ChildBodyIndex].ToString();
+				if (LeftName != RightName)
+				{
+					return LeftName < RightName;
+				}
+				return static_cast<uint8>(OldJoints[Left].Coordinate) < static_cast<uint8>(OldJoints[Right].Coordinate);
 			});
-			for (int32 JointIndex : Children)
+			int32 Index = 0;
+			while (Index < Children.Num())
 			{
-				JointOrder.Add(JointIndex);
-				Visit(OldJoints[JointIndex].ChildBodyIndex);
+				const int32 ChildBody = OldJoints[Children[Index]].ChildBodyIndex;
+				while (Index < Children.Num() && OldJoints[Children[Index]].ChildBodyIndex == ChildBody)
+				{
+					JointOrder.Add(Children[Index]);
+					++Index;
+				}
+				Visit(ChildBody);
 			}
 		};
 		Visit(Topology.RootBodyIndex);
@@ -227,21 +240,29 @@ namespace UERLTopologyReflectorDetail
 
 	bool ReflectConstraintFrameAndCoords(
 		const FConstraintInstance& Instance,
-		FUERLJointTopology& InOutJoint,
+		FName ConstraintName,
+		int32 ParentBodyIndex,
+		int32 ChildBodyIndex,
+		TSet<FName>& InOutJointNames,
+		TArray<FUERLJointTopology>& OutJoints,
 		FString& OutError)
 	{
-		ReflectConstraintCoordinates(Instance, InOutJoint);
-		if (InOutJoint.DegreesOfFreedom != 1 || InOutJoint.Coordinate == EUERLJointCoordinate::None)
+		TArray<FReflectedCoordinate> LinearCoords;
+		TArray<FReflectedCoordinate> AngularCoords;
+		ReflectConstraintCoordinates(Instance, LinearCoords, AngularCoords);
+		const int32 TotalDof = LinearCoords.Num() + AngularCoords.Num();
+		if (TotalDof == 0)
 		{
 			OutError = FString::Printf(
-				TEXT("constraint '%s' has %d unlocked coordinates, expected exactly one"),
-				*InOutJoint.Name.ToString(), InOutJoint.DegreesOfFreedom);
+				TEXT("constraint '%s' has 0 unlocked coordinates, expected at least one"),
+				*ConstraintName.ToString());
 			return false;
 		}
-		if (!IsFinitePositionLimit(InOutJoint))
+		if (LinearCoords.Num() > 1 || (!LinearCoords.IsEmpty() && !AngularCoords.IsEmpty()))
 		{
 			OutError = FString::Printf(
-				TEXT("constraint '%s' has invalid position limits"), *InOutJoint.Name.ToString());
+				TEXT("constraint '%s' has %d linear and %d angular unlocked coordinates; expected 1 linear or 1-3 angular"),
+				*ConstraintName.ToString(), LinearCoords.Num(), AngularCoords.Num());
 			return false;
 		}
 
@@ -251,21 +272,55 @@ namespace UERLTopologyReflectorDetail
 			|| !ChildFrame.GetRotation().IsNormalized() || !ParentFrame.GetRotation().IsNormalized())
 		{
 			OutError = FString::Printf(
-				TEXT("constraint '%s' has an invalid constraint frame"), *InOutJoint.Name.ToString());
+				TEXT("constraint '%s' has an invalid constraint frame"), *ConstraintName.ToString());
 			return false;
 		}
-		InOutJoint.ChildFrame.bValid = true;
-		InOutJoint.ChildFrame.PositionMetres = ChildFrame.GetLocation() / 100.0;
-		InOutJoint.ChildFrame.Rotation = ChildFrame.GetRotation();
-		InOutJoint.ParentFrame.bValid = true;
-		InOutJoint.ParentFrame.PositionMetres = ParentFrame.GetLocation() / 100.0;
-		InOutJoint.ParentFrame.Rotation = ParentFrame.GetRotation();
+
+		const TArray<FReflectedCoordinate>& ActiveCoords = LinearCoords.IsEmpty() ? AngularCoords : LinearCoords;
+		const bool bMultiDof = ActiveCoords.Num() > 1;
+		for (const FReflectedCoordinate& Entry : ActiveCoords)
+		{
+			FUERLJointTopology Joint;
+			Joint.ConstraintName = ConstraintName;
+			Joint.Name = bMultiDof
+				? FName(*FString::Printf(TEXT("%s_%s"), *ConstraintName.ToString(), UERLJointCoordinateName(Entry.Coordinate)))
+				: ConstraintName;
+			if (InOutJointNames.Contains(Joint.Name))
+			{
+				OutError = FString::Printf(
+					TEXT("robot PhysicsAsset has duplicate joint name '%s'"), *Joint.Name.ToString());
+				return false;
+			}
+			InOutJointNames.Add(Joint.Name);
+			Joint.ParentBodyIndex = ParentBodyIndex;
+			Joint.ChildBodyIndex = ChildBodyIndex;
+			Joint.DegreesOfFreedom = 1;
+			Joint.Coordinate = Entry.Coordinate;
+			Joint.CoordinateType = Entry.CoordinateType;
+			Joint.bHasPositionLimit = Entry.bHasPositionLimit;
+			Joint.LowerLimit = Entry.LowerLimit;
+			Joint.UpperLimit = Entry.UpperLimit;
+			if (!IsFinitePositionLimit(Joint))
+			{
+				OutError = FString::Printf(
+					TEXT("constraint '%s' has invalid position limits"), *Joint.Name.ToString());
+				return false;
+			}
+			Joint.ChildFrame.bValid = true;
+			Joint.ChildFrame.PositionMetres = ChildFrame.GetLocation() / 100.0;
+			Joint.ChildFrame.Rotation = ChildFrame.GetRotation();
+			Joint.ParentFrame.bValid = true;
+			Joint.ParentFrame.PositionMetres = ParentFrame.GetLocation() / 100.0;
+			Joint.ParentFrame.Rotation = ParentFrame.GetRotation();
+			OutJoints.Add(MoveTemp(Joint));
+		}
 		return true;
 	}
 
 	bool ReflectSingleConstraint(
 		const UPhysicsConstraintTemplate* Constraint,
 		const TMap<FName, int32>& BodyIndexByBone,
+		TSet<FName>& InOutConstraintNames,
 		TSet<FName>& InOutJointNames,
 		TArray<int32>& InOutParentJointByBody,
 		FUERLRobotTopology& OutTopology,
@@ -278,26 +333,25 @@ namespace UERLTopologyReflectorDetail
 		}
 
 		const FConstraintInstance& Instance = Constraint->DefaultInstance;
-		FUERLJointTopology Joint;
-		Joint.Name = Instance.JointName;
-		if (Joint.Name.IsNone())
+		const FName ConstraintName = Instance.JointName;
+		if (ConstraintName.IsNone())
 		{
 			OutError = TEXT("robot PhysicsAsset contains a constraint with no joint name");
 			return false;
 		}
-		if (InOutJointNames.Contains(Joint.Name))
+		if (InOutConstraintNames.Contains(ConstraintName))
 		{
 			OutError = FString::Printf(
-				TEXT("robot PhysicsAsset has duplicate joint name '%s'"), *Joint.Name.ToString());
+				TEXT("robot PhysicsAsset has duplicate joint name '%s'"), *ConstraintName.ToString());
 			return false;
 		}
-		if (Joint.Name.ToString().Contains(TEXT(".")))
+		if (ConstraintName.ToString().Contains(TEXT(".")))
 		{
 			OutError = FString::Printf(
-				TEXT("robot PhysicsAsset joint name '%s' must not contain '.'"), *Joint.Name.ToString());
+				TEXT("robot PhysicsAsset joint name '%s' must not contain '.'"), *ConstraintName.ToString());
 			return false;
 		}
-		InOutJointNames.Add(Joint.Name);
+		InOutConstraintNames.Add(ConstraintName);
 
 		const int32* ChildIndex = BodyIndexByBone.Find(Instance.ConstraintBone1);
 		const int32* ParentIndex = BodyIndexByBone.Find(Instance.ConstraintBone2);
@@ -305,7 +359,7 @@ namespace UERLTopologyReflectorDetail
 		{
 			OutError = FString::Printf(
 				TEXT("constraint '%s' references unknown body (child '%s', parent '%s')"),
-				*Joint.Name.ToString(),
+				*ConstraintName.ToString(),
 				*Instance.ConstraintBone1.ToString(),
 				*Instance.ConstraintBone2.ToString());
 			return false;
@@ -313,7 +367,7 @@ namespace UERLTopologyReflectorDetail
 		if (*ChildIndex == *ParentIndex)
 		{
 			OutError = FString::Printf(
-				TEXT("constraint '%s' cannot connect a body to itself"), *Joint.Name.ToString());
+				TEXT("constraint '%s' cannot connect a body to itself"), *ConstraintName.ToString());
 			return false;
 		}
 		if (InOutParentJointByBody[*ChildIndex] != INDEX_NONE)
@@ -323,15 +377,14 @@ namespace UERLTopologyReflectorDetail
 			return false;
 		}
 
-		Joint.ChildBodyIndex = *ChildIndex;
-		Joint.ParentBodyIndex = *ParentIndex;
-		if (!ReflectConstraintFrameAndCoords(Instance, Joint, OutError))
+		const int32 FirstJointIndex = OutTopology.Joints.Num();
+		if (!ReflectConstraintFrameAndCoords(
+			Instance, ConstraintName, *ParentIndex, *ChildIndex, InOutJointNames, OutTopology.Joints, OutError))
 		{
 			return false;
 		}
 
-		InOutParentJointByBody[*ChildIndex] = OutTopology.Joints.Num();
-		OutTopology.Joints.Add(MoveTemp(Joint));
+		InOutParentJointByBody[*ChildIndex] = FirstJointIndex;
 		return true;
 	}
 
@@ -442,6 +495,7 @@ bool ReflectPhysicsAssetTopology(
 		return false;
 	}
 
+	TSet<FName> ConstraintNames;
 	TSet<FName> JointNames;
 	TArray<int32> ParentJointByBody;
 	ParentJointByBody.Init(INDEX_NONE, OutTopology.BodyNames.Num());
@@ -449,7 +503,7 @@ bool ReflectPhysicsAssetTopology(
 	for (const TObjectPtr<UPhysicsConstraintTemplate>& Constraint : Constraints)
 	{
 		if (!ReflectSingleConstraint(
-			Constraint.Get(), BodyIndexByBone, JointNames, ParentJointByBody, OutTopology, OutError))
+			Constraint.Get(), BodyIndexByBone, ConstraintNames, JointNames, ParentJointByBody, OutTopology, OutError))
 		{
 			return false;
 		}

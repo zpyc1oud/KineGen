@@ -57,21 +57,69 @@ namespace UERLChaosMath
 		}
 		else
 		{
-			Settings.bAngularTwistPositionDriveEnabled = Drive.bTwist;
-			Settings.bAngularSwingPositionDriveEnabled = !Drive.bTwist;
-			Settings.bAngularTwistVelocityDriveEnabled = Drive.bTwist;
-			Settings.bAngularSwingVelocityDriveEnabled = !Drive.bTwist;
-			const FUERLChaosAngularDriveGains Gains = ComputeUERLChaosAngularDriveGains(
-				Drive.Stiffness, Drive.Damping, Drive.EffortLimit, TorqueScale);
-			Settings.AngularDriveStiffness = Gains.StiffnessScale * Chaos::FVec3(Gains.StiffnessGT, Gains.StiffnessGT, Gains.StiffnessGT);
-			Settings.AngularDriveDamping = Gains.DampingScale * Chaos::FVec3(Gains.DampingGT, Gains.DampingGT, Gains.DampingGT);
-			Settings.AngularDriveMaxTorque = Chaos::FVec3(Gains.MaxTorqueGT, Gains.MaxTorqueGT, Gains.MaxTorqueGT);
+			Settings.bAngularTwistPositionDriveEnabled = Drive.bHasTwist;
+			Settings.bAngularSwingPositionDriveEnabled = Drive.bHasSwing;
+			Settings.bAngularTwistVelocityDriveEnabled = Drive.bHasTwist;
+			Settings.bAngularSwingVelocityDriveEnabled = Drive.bHasSwing;
+			double TwistStiffness = 0.0;
+			double TwistDamping = 0.0;
+			double TwistLimit = 0.0;
+			double SwingStiffness = 0.0;
+			double SwingDamping = 0.0;
+			double SwingLimit = 0.0;
+			int32 SwingCount = 0;
+			for (int32 Idx = 0; Idx < Drive.AxisCount; ++Idx)
+			{
+				const FSimDriveAxis& Axis = Drive.Axes[Idx];
+				if (Axis.Coordinate == EUERLJointCoordinate::Twist)
+				{
+					TwistStiffness = Axis.Stiffness;
+					TwistDamping = Axis.Damping;
+					TwistLimit = Axis.EffortLimit;
+				}
+				else
+				{
+					SwingStiffness += Axis.Stiffness;
+					SwingDamping += Axis.Damping;
+					SwingLimit += Axis.EffortLimit;
+					++SwingCount;
+				}
+			}
+			if (SwingCount > 1)
+			{
+				SwingStiffness /= static_cast<double>(SwingCount);
+				SwingDamping /= static_cast<double>(SwingCount);
+				SwingLimit /= static_cast<double>(SwingCount);
+			}
+			const FUERLChaosAngularDriveGains TwistGains = Drive.bHasTwist
+				? ComputeUERLChaosAngularDriveGains(TwistStiffness, TwistDamping, TwistLimit, TorqueScale)
+				: FUERLChaosAngularDriveGains{};
+			const FUERLChaosAngularDriveGains SwingGains = Drive.bHasSwing
+				? ComputeUERLChaosAngularDriveGains(SwingStiffness, SwingDamping, SwingLimit, TorqueScale)
+				: FUERLChaosAngularDriveGains{};
+			const double TwistK = TwistGains.StiffnessScale * TwistGains.StiffnessGT;
+			const double TwistD = TwistGains.DampingScale * TwistGains.DampingGT;
+			const double SwingK = SwingGains.StiffnessScale * SwingGains.StiffnessGT;
+			const double SwingD = SwingGains.DampingScale * SwingGains.DampingGT;
+			Settings.AngularDriveStiffness = Chaos::FVec3(
+				Drive.bHasTwist ? TwistK : SwingK,
+				Drive.bHasSwing ? SwingK : TwistK,
+				Drive.bHasSwing ? SwingK : TwistK);
+			Settings.AngularDriveDamping = Chaos::FVec3(
+				Drive.bHasTwist ? TwistD : SwingD,
+				Drive.bHasSwing ? SwingD : TwistD,
+				Drive.bHasSwing ? SwingD : TwistD);
+			Settings.AngularDriveMaxTorque = Chaos::FVec3(
+				Drive.bHasTwist ? TwistGains.MaxTorqueGT : SwingGains.MaxTorqueGT,
+				Drive.bHasSwing ? SwingGains.MaxTorqueGT : TwistGains.MaxTorqueGT,
+				Drive.bHasSwing ? SwingGains.MaxTorqueGT : TwistGains.MaxTorqueGT);
 		}
 		HandlePT.SetSettings(Settings);
 	}
 
 	float ComputeDriveAppliedTorquePT(
 		const FSimDriveActuator& Drive,
+		const FSimDriveAxis& Axis,
 		float Target,
 		float TorqueScale)
 	{
@@ -89,16 +137,16 @@ namespace UERLChaosMath
 		const FTransform ChildFrame(Child->R() * Drive.ChildRefRotation);
 		const FTransform ParentFrame(Parent->R() * Drive.ParentRefRotation);
 		const FVector AxisWorld = ChildFrame.TransformVectorNoScale(
-			GenericJointCoordinateAxis(Drive.Coordinate)).GetSafeNormal();
+			GenericJointCoordinateAxis(Axis.Coordinate)).GetSafeNormal();
 		if (AxisWorld.IsNearlyZero())
 		{
 			return 0.0f;
 		}
-		const float Position = static_cast<float>(MeasureGenericJointPosition(ChildFrame, ParentFrame, Drive.Coordinate));
+		const float Position = static_cast<float>(MeasureGenericJointPosition(ChildFrame, ParentFrame, Axis.Coordinate));
 		const float Velocity = static_cast<float>(FVector::DotProduct(Child->W() - Parent->W(), AxisWorld));
-		const double Raw = Drive.Stiffness * (static_cast<double>(Target) - static_cast<double>(Position))
-			- Drive.Damping * static_cast<double>(Velocity);
-		const double Limit = FMath::Max(0.0, Drive.EffortLimit);
+		const double Raw = Axis.Stiffness * (static_cast<double>(Target) - static_cast<double>(Position))
+			- Axis.Damping * static_cast<double>(Velocity);
+		const double Limit = FMath::Max(0.0, Axis.EffortLimit);
 		double Effort = (Limit > 0.0) ? FMath::Clamp(Raw, -Limit, Limit) : Raw;
 		if (TorqueScale != 1.0f)
 		{
@@ -239,12 +287,14 @@ namespace UERLChaosMath
 				{
 					const FVector PairForce = ImpVec * InvCmDt;
 					const double PairForceMag = PairForce.Size();
-					const double PairNormalForce = FVector::DotProduct(PairForce, GroundUp);
-					if (PairNormalForce > static_cast<double>(GroundSupportForceThresholdN)
-						&& PairForceMag > static_cast<double>(GroundSupportForceThresholdN)
-						&& (PairNormalForce / PairForceMag) >= GroundSupportNormalCosThreshold)
+					if (PairForceMag > static_cast<double>(GroundSupportForceThresholdN))
 					{
-						bOutGroundSupported = true;
+						const double PairNormalForce = FVector::DotProduct(PairForce, GroundUp);
+						if (PairNormalForce > static_cast<double>(GroundSupportForceThresholdN)
+							&& (PairNormalForce / PairForceMag) >= GroundSupportNormalCosThreshold)
+						{
+							bOutGroundSupported = true;
+						}
 					}
 				}
 				return Chaos::ECollisionVisitorResult::Continue;
