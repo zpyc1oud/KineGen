@@ -20,8 +20,8 @@ from tests.python.builders import build_phantomx_robot_spec, build_step_context
 
 def test_rough_samples_slow_straight_commands_and_turns() -> None:
     source = PhantomXVelocityCommandSource(
-        config=create_phantomx_rough_task_config(), batch_size=128, device="cpu", run_seed=42, sample_straight=True
-    )
+        config=create_phantomx_rough_task_config(), batch_size=1024, device="cpu", run_seed=42, sample_straight=True
+    ).with_batch_size(128)
     pose = torch.zeros(128, 7)
     pose[:, 6] = 1
     state = {PHANTOMX_POSE_FIELD: pose}

@@ -126,6 +126,7 @@ class PhantomXVelocityCommandSource(CommandTerm):
             batch_size=batch_size,
             device=self.device,
             run_seed=self.run_seed,
+            sample_straight=self.sample_straight,
         )
 
     def bind_curriculum(self, source: CommandSource) -> None:
