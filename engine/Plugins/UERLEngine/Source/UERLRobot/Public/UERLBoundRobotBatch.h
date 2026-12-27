@@ -48,6 +48,14 @@ public:
 		TConstArrayView<FVector> WorldVelocityDeltasMetersPerSec,
 		FString& OutError);
 
+	bool ApplyBodyImpulse(
+		FName BodyName,
+		TConstArrayView<int32> SlotIndices,
+		TConstArrayView<FVector> LinearImpulsesNs,
+		TConstArrayView<FVector> AngularImpulsesNms,
+		bool bLocalBodyFrame,
+		FString& OutError);
+
 	bool SetSlotFriction(
 		TConstArrayView<int32> SlotIndices,
 		TConstArrayView<float> StaticFrictions,

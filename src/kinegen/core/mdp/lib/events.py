@@ -32,12 +32,25 @@ class EventSessionBridge(Protocol):
     def write_root_push(self, velocity_mps: torch.Tensor, mask: torch.Tensor) -> None:
         pass
 
+    def write_body_impulse(
+        self,
+        body_name: str,
+        linear_impulse_ns: torch.Tensor,
+        angular_impulse_nms: torch.Tensor,
+        mask: torch.Tensor,
+        *,
+        frame: str = "body",
+    ) -> None:
+        pass
+
 
 @dataclass(frozen=True, slots=True)
 class EventEffect:
     kind: str
     values: torch.Tensor
     mask: torch.Tensor
+    body_name: str | None = None
+    frame: str | None = None
 
 
 @dataclass
@@ -83,6 +96,20 @@ class RecordingEventBridge:
         values = velocity_mps.detach().clone().reshape(-1, 3)
         self._record_effect("root_push", "write_root_push", values, mask)
 
+    def write_body_impulse(
+        self,
+        body_name: str,
+        linear_impulse_ns: torch.Tensor,
+        angular_impulse_nms: torch.Tensor,
+        mask: torch.Tensor,
+        *,
+        frame: str = "body",
+    ) -> None:
+        lin = linear_impulse_ns.detach().clone().reshape(-1, 3)
+        ang = angular_impulse_nms.detach().clone().reshape(-1, 3)
+        values = torch.cat((lin, ang), dim=-1)
+        self._record_effect("body_impulse", "write_body_impulse", values, mask, body_name=body_name, frame=frame)
+
     def drain_effects(self) -> tuple[EventEffect, ...]:
         effects = tuple(self.effects)
         self.effects.clear()
@@ -94,11 +121,14 @@ class RecordingEventBridge:
         call_name: str,
         values: torch.Tensor,
         mask: torch.Tensor,
+        *,
+        body_name: str | None = None,
+        frame: str | None = None,
     ) -> None:
         effect_values = values.detach().clone()
         effect_mask = mask.detach().clone().to(dtype=torch.bool).reshape(-1)
         self.calls.append((call_name, effect_values.clone(), effect_mask.clone()))
-        self.effects.append(EventEffect(kind, effect_values, effect_mask))
+        self.effects.append(EventEffect(kind, effect_values, effect_mask, body_name=body_name, frame=frame))
 
 
 def _uniform_range(
@@ -182,6 +212,45 @@ def push_root(
         generator=generator,
     )
     bridge.write_root_push(values, mask)
+
+
+def apply_body_impulse(
+    bridge: EventSessionBridge,
+    mask: torch.Tensor,
+    *,
+    body_name: str,
+    linear_impulse_x_range: tuple[float, float] = (0.0, 0.0),
+    linear_impulse_y_range: tuple[float, float] = (0.0, 0.0),
+    linear_impulse_z_range: tuple[float, float] = (0.0, 0.0),
+    angular_impulse_x_range: tuple[float, float] = (0.0, 0.0),
+    angular_impulse_y_range: tuple[float, float] = (0.0, 0.0),
+    angular_impulse_z_range: tuple[float, float] = (0.0, 0.0),
+    frame: str = "body",
+    generator: torch.Generator,
+) -> None:
+    if not body_name:
+        raise ValueError("apply_body_impulse requires a non-empty body_name")
+    if frame not in ("body", "world"):
+        raise ValueError(f"apply_body_impulse frame must be 'body' or 'world', got {frame!r}")
+    num_slots = int(mask.numel())
+    selected = torch.nonzero(mask.to(device="cpu", dtype=torch.bool).reshape(-1), as_tuple=False).flatten()
+    lin = torch.stack(
+        (
+            _uniform_range(linear_impulse_x_range, shape=(num_slots,), selected=selected, generator=generator),
+            _uniform_range(linear_impulse_y_range, shape=(num_slots,), selected=selected, generator=generator),
+            _uniform_range(linear_impulse_z_range, shape=(num_slots,), selected=selected, generator=generator),
+        ),
+        dim=-1,
+    )
+    ang = torch.stack(
+        (
+            _uniform_range(angular_impulse_x_range, shape=(num_slots,), selected=selected, generator=generator),
+            _uniform_range(angular_impulse_y_range, shape=(num_slots,), selected=selected, generator=generator),
+            _uniform_range(angular_impulse_z_range, shape=(num_slots,), selected=selected, generator=generator),
+        ),
+        dim=-1,
+    )
+    bridge.write_body_impulse(body_name, lin, ang, mask, frame=frame)
 
 
 def sample_robot_reset_distributions(
@@ -482,6 +551,7 @@ __all__ = [
     "EventEffect",
     "EventSessionBridge",
     "RecordingEventBridge",
+    "apply_body_impulse",
     "push_root",
     "randomize_ground_friction",
     "randomize_initial_terrain_levels",

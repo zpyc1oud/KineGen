@@ -452,7 +452,13 @@ class MultiWorkerDirectSession:
                 active.append(
                     (
                         worker,
-                        EventEffect(kind=effect.kind, values=local_values, mask=local_mask),
+                        EventEffect(
+                            kind=effect.kind,
+                            values=local_values,
+                            mask=local_mask,
+                            body_name=effect.body_name,
+                            frame=effect.frame,
+                        ),
                     )
                 )
         if not active:

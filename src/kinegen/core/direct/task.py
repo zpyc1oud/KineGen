@@ -282,16 +282,15 @@ class DirectTask:
         )
 
     def context_with_command(self, context: StepContext) -> StepContext:
-        if "velocity" in context.transition_state:
+        current = self._commands.current()
+        if current and all(name in context.transition_state for name in current):
             return context
         self.refresh_command(context.transition_state)
-        velocity = self.published_velocity()
-        if velocity is None:
+        current = self._commands.current()
+        missing = {name: value for name, value in current.items() if name not in context.transition_state}
+        if not missing:
             return context
-        updated = replace(
-            context,
-            transition_state={**dict(context.transition_state), "velocity": velocity},
-        )
+        updated = replace(context, transition_state={**dict(context.transition_state), **missing})
         if context._cache:
             updated._cache.update(context._cache)
         return updated
