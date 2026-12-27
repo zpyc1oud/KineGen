@@ -52,37 +52,32 @@ def test_edge_completion_promotes_only_upright_slots() -> None:
     assert metrics["Curriculum/terrain/promoted"] == 2
 
 
-def test_landing_bonus_paid_once_and_reset_by_slot() -> None:
+def test_rough_rewards_reset_support_history_per_slot_and_penalize_action_changes() -> None:
     spec = build_phantomx_robot_spec()
     shapes = generic_robot_observation_shapes()
     cfg = create_phantomx_rough_task_config()
-    task = PhantomXRoughTask(cfg, batch_size=6, robot_spec=spec, observation_shapes=shapes)
-    state = build_phantomx_state(spec, shapes, num_envs=6)
+    task = PhantomXRoughTask(cfg, batch_size=4, robot_spec=spec, observation_shapes=shapes)
+    state = build_phantomx_state(spec, shapes, num_envs=4)
     for foot in PHANTOMX_FEET:
-        state[f"robot.body.{foot}.body_pose"] = torch.tensor([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]] * 6)
-    state["velocity"] = torch.zeros(6, 3)
+        state[f"robot.body.{foot}.body_pose"] = torch.tensor([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]] * 4)
+        state[f"robot.body.{foot}.contact"] = torch.ones(4, 1)
+    state[f"robot.body.{PHANTOMX_FEET[0]}.contact"][:2] = 0
+    state["velocity"] = torch.zeros(4, 3)
     ctx = build_step_context(
-        rows=6,
-        episode_elapsed_s=torch.zeros(6),
+        rows=4,
+        episode_elapsed_s=torch.zeros(4),
         action_dim=18,
         raw_state=state,
         transition_state=state,
         transition_dt=0.02,
     )
     terms = task.compute_terminations(ctx)
-    for _ in range(10):
+    for _ in range(100):
         task.compute_rewards(ctx, terms)
-    # Compare matched slots at the same step, since support history changes each step.
-    task.on_reset(torch.tensor([True, False] * 3), state)
-    landing = dict(state)
-    landing[f"robot.body.{PHANTOMX_FEET[0]}.contact_force"] = torch.tensor([[1.0], [1.0], [0.0], [0.0], [1.0], [1.0]])
-    actions = torch.zeros(6, 18)
-    actions[4:] = 1
-    contact = replace(ctx, transition_state=landing, policy_actions=actions)
-    first = task.compute_rewards(contact, terms)
-    second = task.compute_rewards(contact, terms)
-    torch.testing.assert_close(
-        first[:2] - first[2:4], torch.tensor([0.0, 0.02 * 0.01 * (0.20 - 0.08)]), atol=1e-7, rtol=1e-4
-    )
-    torch.testing.assert_close(second[:2], second[2:4])
-    torch.testing.assert_close(second[:2] - second[4:], torch.full((2,), -18 * cfg.action_rate_l2_weight))
+    task.on_reset(torch.tensor([True, False, False, False]), state)
+    actions = torch.zeros(4, 18)
+    actions[3] = 1
+    reset, unsupported, supported, changed = task.compute_rewards(replace(ctx, policy_actions=actions), terms)
+    torch.testing.assert_close(reset, supported)
+    torch.testing.assert_close(supported - unsupported, torch.tensor(0.5), atol=0.01, rtol=0)
+    torch.testing.assert_close(changed - supported, torch.tensor(18 * cfg.action_rate_l2_weight))

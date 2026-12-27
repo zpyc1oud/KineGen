@@ -75,6 +75,7 @@ class PhantomXVelocityCommandSource(CommandTerm):
     batch_size: int
     device: str | torch.device = "cpu"
     run_seed: int = 0
+    sample_straight: bool = False
     _latch_source: CommandSource | None = None
     _curriculum_term: _CommandCurriculumProtocol | None = None
     _velocity: torch.Tensor = field(init=False, repr=False)
@@ -295,7 +296,12 @@ class PhantomXVelocityCommandSource(CommandTerm):
             if not ranges.heading_command:
                 self._sampled_yaw[slot_id] = generator.uniform(ranges.yaw_rate_min, ranges.yaw_rate_max)
             if uniform_velocity:
-                self._initial_linear[slot_id, 1] = generator.uniform(ranges.lateral_speed_min, ranges.lateral_speed_max)
+                if self.sample_straight and generator.random() < 0.5:
+                    self._sampled_yaw[slot_id] = 0.0
+                else:
+                    self._initial_linear[slot_id, 1] = generator.uniform(
+                        ranges.lateral_speed_min, ranges.lateral_speed_max
+                    )
                 self._post_turn_linear[slot_id] = self._initial_linear[slot_id]
                 self._target_heading[slot_id, 0] = heading_delta
 
