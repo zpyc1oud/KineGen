@@ -34,5 +34,3 @@ In a Win64 Shipping test package, all six D3D12 runs with the current model fini
 These are fixed simulation rates. Variable frame rate tests covered standing only. Both robots can fall on difficult terrain.
 
 The [Windows host settings](../engine/Config/Windows/WindowsEngine.ini) skip global shader precaching at startup to avoid long waits for compute pipelines at shutdown. They also disable saving the user pipeline cache because Shipping crashed while writing its journal. Component precaching stays enabled. Some pipelines may take longer to create on first use or on subsequent launches. Projects that use only the plugin keep their own settings.
-
-The [training bundles](../checkpoints/README.md) document earlier experiments. The Go2 policy there has different weights.
